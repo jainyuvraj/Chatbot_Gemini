@@ -1,0 +1,1 @@
+{"name":"Gemini Chatbot","description":"An interactive chatbot powered by Gemini 3.5 Flash featuring custom personality roles, Google Search grounding, speech synthesis, chat history export, and beautiful UI with responsive design.","requestFramePermissions":[],"majorCapabilities":["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]}
