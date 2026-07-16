@@ -3,181 +3,265 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import passport from "passport";
+
 import {
-  loadMemories,
-  saveMemories,
+  createSessionMiddleware,
+  configurePassport,
+  authRouter,
+  requireAuth,
+} from "./server/auth.js";
+import { chatsRouter } from "./server/chats.js";
+import { supabaseAdmin } from "./server/db.js";
+import {
   getEmbedding,
   searchMemories,
   addMemory,
+  getMemoriesForUser,
   deleteMemory,
-  clearAllMemories
+  clearAllMemories,
 } from "./server/memories.js";
+import { buildChatContext } from "./server/context.js";
 
-// Load environment variables
 dotenv.config();
 
-// Initialize the Gemini SDK
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    }
-  }
+  httpOptions: { headers: { "User-Agent": "aistudio-build" } },
 });
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  // Initialize memories from file on boot
-  loadMemories();
+  // ── Middleware ────────────────────────────────────────────────────────────
 
-  // Increase payload limit to support optional base64 image uploads
   app.use(express.json({ limit: "15mb" }));
 
-  // API Route: Check system health and API key presence
+  // Session middleware (stores sessions in Supabase `session` table)
+  app.use(createSessionMiddleware());
+
+  // Passport: initialize and restore session
+  configurePassport();
+  app.use(passport.initialize());
+  app.use(passport.session());
+
+  // ── Auth Routes (public — no requireAuth) ─────────────────────────────────
+  app.use("/api/auth", authRouter);
+
+  // ── Health Check (public) ──────────────────────────────────────────────────
   app.get("/api/health", (req, res) => {
     res.json({
       status: "ok",
       hasApiKey: !!process.env.GEMINI_API_KEY,
+      hasSupabase: !!process.env.SUPABASE_URL,
     });
   });
 
-  // API Route: Chat with Gemini 3.5 Flash
-  app.post("/api/chat", async (req, res) => {
+  // ── Protected Routes (require login) ──────────────────────────────────────
+
+  // Chat CRUD (sidebar list, new chat, delete chat, load messages)
+  app.use("/api/chats", chatsRouter);
+
+  // ── POST /api/chat — Main chat endpoint ───────────────────────────────────
+  app.post("/api/chat", requireAuth, async (req, res) => {
     try {
-      const { message, history, systemInstruction, enableSearch, attachedImage } = req.body;
+      const user = req.user as any;
+      const userId = user.id;
+
+      const {
+        message,
+        chatId,
+        systemInstruction,
+        enableSearch,
+        attachedImage,
+        globalMemory, // boolean toggle from frontend
+      } = req.body;
 
       if (!message && !attachedImage) {
         return res.status(400).json({ error: "Message or image is required" });
       }
-
-      // Check if API key is configured
+      if (!chatId) {
+        return res.status(400).json({ error: "chatId is required" });
+      }
       if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({
-          error: "GEMINI_API_KEY is not configured on the server. Please add it via the Secrets panel in AI Studio."
-        });
+        return res.status(500).json({ error: "GEMINI_API_KEY is not configured." });
       }
 
-      // --- SEMANTIC MEMORY VECTOR RETRIEVAL ---
-      let userEmbedding: number[] | null = null;
-      let retrievedMemories: any[] = [];
+      // ── Load only the LAST 6 messages for recent context ─────────────────
+      // We don't load the full history anymore — pgvector handles the rest.
+      const { data: recentMsgs, error: historyError } = await supabaseAdmin
+        .from("messages")
+        .select("id, role, content, created_at")
+        .eq("chat_id", chatId)
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false })
+        .limit(6);
+
+      if (historyError) {
+        return res.status(500).json({ error: "Failed to load chat history." });
+      }
+
+      // Reverse to chronological order (DB returns newest-first with DESC)
+      const recentMessages = (recentMsgs || []).reverse();
+
+      // Check if there are older messages beyond these 6 (for vector search)
+      const { count: totalCount } = await supabaseAdmin
+        .from("messages")
+        .select("id", { count: "exact", head: true })
+        .eq("chat_id", chatId)
+        .eq("user_id", userId);
+
+      const hasOlderMessages = (totalCount ?? 0) > 6;
+      const isFirstMessage = (totalCount ?? 0) === 0;
+
+      // ── Always embed the user message (needed for RAG context + optionally memories) ──
       const trimmedMessage = (message || "").trim();
+      let userEmbedding: number[] | null = null;
 
       if (trimmedMessage.length >= 4) {
         try {
           userEmbedding = await getEmbedding(trimmedMessage, ai);
-          if (userEmbedding) {
-            retrievedMemories = searchMemories(userEmbedding, 0.40, 3);
-          }
         } catch (embErr) {
-          console.error("Could not generate message embedding for search:", embErr);
+          console.error("Embedding failed:", embErr);
         }
       }
 
-      // Format conversation history for Gemini API:
-      const formattedHistory = (history || []).map((msg: any) => ({
+      // ── RAG: Build smart context (recent + semantically similar old messages) ──
+      // If chat has > 6 messages, pgvector finds the relevant ones from history.
+      // A 500-message chat still only sends ~11 messages to Gemini.
+      const contextMessages = await buildChatContext(
+        recentMessages as any,
+        userEmbedding,
+        chatId,
+        hasOlderMessages
+      );
+
+      // ── Global memory retrieval (only when toggle is ON) ─────────────────
+      let retrievedMemories: any[] = [];
+      if (globalMemory && userEmbedding) {
+        try {
+          retrievedMemories = await searchMemories(userId, userEmbedding, 0.40, 3);
+        } catch (embErr) {
+          console.error("Memory search failed:", embErr);
+        }
+      }
+
+      // ── Format context messages for Gemini API ───────────────────────────
+      const formattedHistory = contextMessages.map((msg: any) => ({
         role: msg.role === "assistant" ? "model" : "user",
-        parts: [{ text: msg.content }]
+        parts: [{ text: msg.content }],
       }));
 
-      // Construct current message parts
+      console.log(
+        `📚 Context: ${contextMessages.length} messages sent to Gemini` +
+        ` (${recentMessages.length} recent + ${contextMessages.length - recentMessages.length} similar old` +
+        ` out of ${totalCount ?? 0} total)`
+      );
+
+      // ── Build current message parts ──────────────────────────────────────
       const currentParts: any[] = [];
-
-      // If there is an attached image, add the inlineData part
-      if (attachedImage && attachedImage.base64 && attachedImage.mimeType) {
+      if (attachedImage?.base64 && attachedImage?.mimeType) {
         const base64Data = attachedImage.base64.replace(/^data:image\/[a-z]+;base64,/, "");
-        currentParts.push({
-          inlineData: {
-            mimeType: attachedImage.mimeType,
-            data: base64Data
-          }
-        });
+        currentParts.push({ inlineData: { mimeType: attachedImage.mimeType, data: base64Data } });
       }
-
-      // Add user message text part
       currentParts.push({ text: message || "Analyze this image." });
 
-      // Build the final contents array
       const contents = [
         ...formattedHistory,
-        {
-          role: "user",
-          parts: currentParts
-        }
+        { role: "user", parts: currentParts },
       ];
 
-      // Prepare tools configuration (enable Google Search Grounding if requested)
-      const tools = enableSearch ? [{ googleSearch: {} }] : [];
+      // ── Build system instruction (inject memories if toggle ON) ──────────
+      let finalSystemInstruction =
+        systemInstruction || "You are a helpful, conversational, and friendly AI assistant.";
 
-      // Combine default instructions with retrieved semantic memory context
-      let finalSystemInstruction = systemInstruction || "You are a helpful, conversational, and friendly AI assistant.";
       if (retrievedMemories.length > 0) {
         const memoryList = retrievedMemories
-          .map((m, idx) => `[Recall #${idx + 1} (${m.source}, Match: ${(m.similarity * 100).toFixed(0)}%)]: ${m.text}`)
+          .map(
+            (m, idx) =>
+              `[Recall #${idx + 1} (${m.source}, Match: ${(m.similarity * 100).toFixed(0)}%)]: ${m.text}`
+          )
           .join("\n");
-        finalSystemInstruction += `\n\n=== RETRIEVED SEMANTIC MEMORIES FROM PREVIOUS CHATS ===\n${memoryList}\n=======================================================\nIntegrate these memories seamlessly if they are relevant to the user's message. Do not reference raw IDs or system-specific labels. Just write with this continuous personal knowledge.`;
+        finalSystemInstruction += `\n\n=== RETRIEVED SEMANTIC MEMORIES FROM PREVIOUS CHATS ===\n${memoryList}\n=======================================================\nIntegrate these memories seamlessly if they are relevant. Do not reference raw IDs or system labels.`;
       }
 
-      // Call the Gemini 3.5 Flash model
+      // ── Call Gemini ───────────────────────────────────────────────────────
+      const tools = enableSearch ? [{ googleSearch: {} }] : [];
+      console.log(contents, "contents");
       const response = await ai.models.generateContent({
         model: "gemini-3.5-flash",
         contents,
-        config: {
-          systemInstruction: finalSystemInstruction,
-          tools,
-        },
+        config: { systemInstruction: finalSystemInstruction, tools },
       });
 
-      // Extract generated text
-      const text = response.text || "I am sorry, I couldn't generate a response.";
-
-      // Extract grounding metadata for display in the UI
+      const text = response?.text || "I'm sorry, I couldn't generate a response.";
       const groundingMetadata = response.candidates?.[0]?.groundingMetadata || null;
 
-      // --- BACKGROUND SEMANTIC MEMORIZATION ---
+      // ── Save user + assistant messages to Supabase (with embeddings) ─────
+      // Embeddings are saved so future messages can vector-search this history.
+      const userEmbStr = userEmbedding ? `[${userEmbedding.join(",")}]` : null;
+
+      await supabaseAdmin.from("messages").insert([
+        {
+          chat_id: chatId,
+          user_id: userId,
+          role: "user",
+          content: trimmedMessage || "image",
+          embedding: userEmbStr,       // save now (we already have it)
+        },
+        {
+          chat_id: chatId,
+          user_id: userId,
+          role: "assistant",
+          content: text,
+          embedding: null,             // saved async below
+        },
+      ]);
+
+      // ── Auto-title the chat from first message ────────────────────────────
+      if (isFirstMessage && trimmedMessage) {
+        const autoTitle = trimmedMessage.slice(0, 60) + (trimmedMessage.length > 60 ? "…" : "");
+        await supabaseAdmin
+          .from("chats")
+          .update({ title: autoTitle })
+          .eq("id", chatId)
+          .eq("user_id", userId);
+      }
+
+      // ── Background: embed + save assistant message + save global memories ─
       if (text) {
-        // Log user and model messages to vector memory asynchronously
         (async () => {
           try {
-            // Save user message memory
-            if (trimmedMessage.length >= 5 && userEmbedding) {
-              const currentMemories = loadMemories();
-              const isDuplicate = currentMemories.some((mem) => {
-                let dotProduct = 0;
-                let normA = 0;
-                let normB = 0;
-                for (let i = 0; i < userEmbedding!.length; i++) {
-                  dotProduct += userEmbedding![i] * mem.embedding[i];
-                  normA += userEmbedding![i] * userEmbedding![i];
-                  normB += mem.embedding[i] * mem.embedding[i];
-                }
-                if (normA === 0 || normB === 0) return false;
-                const sim = dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
-                return sim > 0.95;
-              });
+            // Embed assistant reply and update the row we just inserted
+            const cleanText = text.replace(/[*#`_\-]/g, "").trim();
+            if (cleanText.length >= 10) {
+              const assistantEmbedding = await getEmbedding(cleanText, ai);
+              if (assistantEmbedding) {
+                const embStr = `[${assistantEmbedding.join(",")}]`;
+                // Update the most recently inserted assistant message for this chat
+                await supabaseAdmin
+                  .from("messages")
+                  .update({ embedding: embStr })
+                  .eq("chat_id", chatId)
+                  .eq("role", "assistant")
+                  .is("embedding", null)
+                  .order("created_at", { ascending: false })
+                  .limit(1);
 
-              if (!isDuplicate) {
-                const newMem = {
-                  id: `mem_${Date.now()}_u${Math.random().toString(36).substring(2, 5)}`,
-                  text: trimmedMessage,
-                  embedding: userEmbedding,
-                  timestamp: new Date().toLocaleString(),
-                  source: "user" as const,
-                };
-                currentMemories.push(newMem);
-                saveMemories(currentMemories);
+                // Also save to global memories if toggle is ON
+                if (globalMemory) {
+                  await addMemory(userId, cleanText, "assistant", ai, assistantEmbedding);
+                }
               }
             }
 
-            // Save assistant message memory (generate embedding asynchronously)
-            const cleanText = text.replace(/[*#`_\-]/g, "").trim(); // strip heavy markdown for clean embedding
-            if (cleanText.length >= 10) {
-              await addMemory(cleanText, "assistant", ai);
+            // Save user message to global memories if toggle is ON
+            if (globalMemory && trimmedMessage.length >= 5 && userEmbedding) {
+              await addMemory(userId, trimmedMessage, "user", ai, userEmbedding);
             }
-          } catch (bgError) {
-            console.error("Background memory logging failed:", bgError);
+          } catch (bgErr) {
+            console.error("Background embedding/memory save failed:", bgErr);
           }
         })();
       }
@@ -185,108 +269,60 @@ async function startServer() {
       res.json({
         text,
         groundingMetadata,
-        retrievedMemories: retrievedMemories.map(m => ({
+        retrievedMemories: retrievedMemories.map((m) => ({
           id: m.id,
           text: m.text,
           similarity: m.similarity,
-          timestamp: m.timestamp,
-          source: m.source
-        }))
+          source: m.source,
+        })),
+        autoTitle: isFirstMessage && trimmedMessage
+          ? trimmedMessage.slice(0, 60) + (trimmedMessage.length > 60 ? "…" : "")
+          : null,
+        contextStats: {
+          total: totalCount ?? 0,
+          sent: contextMessages.length,
+        },
       });
-
     } catch (error: any) {
-      console.error("Gemini API Error:", error);
-      res.status(500).json({
-        error: error.message || "An unexpected error occurred while communicating with Gemini API."
-      });
+      console.error("Chat API Error:", error);
+      res.status(500).json({ error: error.message || "Unexpected error." });
     }
   });
 
-  // API Route: Get all memories (excluding raw embedding vectors)
-  app.get("/api/memories", (req, res) => {
-    try {
-      const allMemories = loadMemories();
-      const sanitized = allMemories.map(m => ({
-        id: m.id,
-        text: m.text,
-        timestamp: m.timestamp,
-        source: m.source
-      }));
-      res.json(sanitized);
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
-    }
+  // ── Memory Vault Routes (protected, scoped to userId) ─────────────────────
+
+  app.get("/api/memories", requireAuth, async (req, res) => {
+    const user = req.user as any;
+    const memories = await getMemoriesForUser(user.id);
+    res.json(memories);
   });
 
-  // API Route: Add a memory manually
-  app.post("/api/memories/add", async (req, res) => {
-    try {
-      const { text } = req.body;
-      if (!text || text.trim().length < 5) {
-        return res.status(400).json({ error: "Memory text must be at least 5 characters long." });
-      }
-
-      const created = await addMemory(text, "manual", ai);
-      if (!created) {
-        return res.status(500).json({ error: "Failed to create semantic memory. Please verify your GEMINI_API_KEY." });
-      }
-
-      res.json({
-        id: created.id,
-        text: created.text,
-        timestamp: created.timestamp,
-        source: created.source
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
+  app.post("/api/memories/add", requireAuth, async (req, res) => {
+    const user = req.user as any;
+    const { text } = req.body;
+    if (!text || text.trim().length < 5) {
+      return res.status(400).json({ error: "Memory must be at least 5 characters." });
     }
+    const ok = await addMemory(user.id, text, "manual", ai);
+    if (!ok) return res.status(500).json({ error: "Failed to save memory." });
+    res.json({ success: true });
   });
 
-  // API Route: Delete a specific memory
-  app.delete("/api/memories/:id", (req, res) => {
-    try {
-      const { id } = req.params;
-      const success = deleteMemory(id);
-      if (!success) {
-        return res.status(404).json({ error: "Memory not found." });
-      }
-      res.json({ success: true, message: "Memory deleted successfully." });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
-    }
+  app.delete("/api/memories/:id", requireAuth, async (req, res) => {
+    const user = req.user as any;
+    const ok = await deleteMemory(user.id, req.params.id);
+    if (!ok) return res.status(404).json({ error: "Memory not found." });
+    res.json({ success: true });
   });
 
-  // API Route: Clear all memories
-  app.delete("/api/memories", (req, res) => {
-    try {
-      clearAllMemories();
-      res.json({ success: true, message: "All memories cleared successfully." });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
-    }
+  app.delete("/api/memories", requireAuth, async (req, res) => {
+    const user = req.user as any;
+    await clearAllMemories(user.id);
+    res.json({ success: true });
   });
 
-  // API Route: Perform manual semantic search
-  app.post("/api/memories/search", async (req, res) => {
-    try {
-      const { query } = req.body;
-      if (!query || query.trim().length < 2) {
-        return res.status(400).json({ error: "Search query must be at least 2 characters long." });
-      }
+  // ── Vite Dev / Static Serving ─────────────────────────────────────────────
 
-      const embedding = await getEmbedding(query, ai);
-      if (!embedding) {
-        return res.status(500).json({ error: "Failed to generate embedding for the search query." });
-      }
-
-      const results = searchMemories(embedding, 0.15, 10);
-      res.json(results);
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
-    }
-  });
-
-  // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -294,15 +330,14 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    app.get("*", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(`\n🚀 Server running at http://localhost:${PORT}`);
+    console.log(`   Auth: Google OAuth → /api/auth/google`);
   });
 }
 

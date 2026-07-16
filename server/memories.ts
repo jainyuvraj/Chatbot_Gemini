@@ -1,73 +1,24 @@
-import fs from "fs";
-import path from "path";
 import { GoogleGenAI } from "@google/genai";
+import { supabaseAdmin } from "./db.js";
 
-export interface MemoryEntry {
-  id: string;
-  text: string;
-  embedding: number[];
-  timestamp: string;
-  source: "user" | "assistant" | "manual";
-}
+// ─── Embedding ───────────────────────────────────────────────────────────────
 
-const MEMORIES_FILE = path.join(process.cwd(), "memories.json");
-
-// Local cache
-let memoriesCache: MemoryEntry[] = [];
-
-// Helper to format ISO strings to a human-readable local-like date
-function getFormattedTimestamp(): string {
-  const date = new Date();
-  return date.toLocaleString();
-}
-
-// Load memories from file
-export function loadMemories(): MemoryEntry[] {
-  try {
-    if (fs.existsSync(MEMORIES_FILE)) {
-      const data = fs.readFileSync(MEMORIES_FILE, "utf-8");
-      memoriesCache = JSON.parse(data);
-    } else {
-      memoriesCache = [];
-    }
-  } catch (error) {
-    console.error("Failed to load memories from file:", error);
-    memoriesCache = [];
-  }
-  return memoriesCache;
-}
-
-// Save memories to file
-export function saveMemories(memories: MemoryEntry[]): boolean {
-  try {
-    memoriesCache = memories;
-    fs.writeFileSync(MEMORIES_FILE, JSON.stringify(memories, null, 2), "utf-8");
-    return true;
-  } catch (error) {
-    console.error("Failed to save memories to file:", error);
-    return false;
-  }
-}
-
-// Generate embedding for a text
+// Calls Gemini's embedding model to convert text → a vector of numbers
 export async function getEmbedding(text: string, ai: GoogleGenAI): Promise<number[] | null> {
   try {
-    // We clean/sanitize the text slightly
     const sanitized = text.replace(/\s+/g, " ").trim();
     if (!sanitized) return null;
 
     const res = await ai.models.embedContent({
       model: "gemini-embedding-2-preview",
       contents: sanitized,
+      config: {
+        outputDimensionality: 768,  // truncate from 3072 → 768 to stay under pgvector's index limit
+      },
     }) as any;
 
-    if (res.embedding && res.embedding.values) {
-      return res.embedding.values;
-    }
-    // Fallback if embeddings array returned
-    if (res.embeddings && res.embeddings[0] && res.embeddings[0].values) {
-      return res.embeddings[0].values;
-    }
+    if (res.embedding?.values) return res.embedding.values;
+    if (res.embeddings?.[0]?.values) return res.embeddings[0].values;
     return null;
   } catch (error) {
     console.error("Embedding generation failed:", error);
@@ -75,98 +26,111 @@ export async function getEmbedding(text: string, ai: GoogleGenAI): Promise<numbe
   }
 }
 
-// Cosine similarity between two vectors
-export function cosineSimilarity(vecA: number[], vecB: number[]): number {
-  if (!vecA || !vecB || vecA.length !== vecB.length) return 0;
-  let dotProduct = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < vecA.length; i++) {
-    dotProduct += vecA[i] * vecB[i];
-    normA += vecA[i] * vecA[i];
-    normB += vecB[i] * vecB[i];
+// ─── Search ──────────────────────────────────────────────────────────────────
+
+// Searches the user's memories using pgvector cosine similarity
+// Returns top `limit` memories with similarity >= threshold
+// This replaces the old manual cosine math — Supabase/pgvector handles it natively
+export async function searchMemories(
+  userId: string,
+  queryEmbedding: number[],
+  threshold = 0.40,
+  limit = 3
+): Promise<{ id: string; text: string; similarity: number; source: string; created_at: string }[]> {
+  try {
+    // pgvector operator: <=> = cosine distance (0 = identical, 2 = opposite)
+    // similarity = 1 - cosine_distance
+    const embeddingStr = `[${queryEmbedding.join(",")}]`;
+
+    const { data, error } = await supabaseAdmin.rpc("search_memories", {
+      p_user_id: userId,
+      p_embedding: embeddingStr,
+      p_threshold: 1 - threshold, // convert similarity threshold to distance threshold
+      p_limit: limit,
+    });
+
+    if (error) {
+      console.error("pgvector search error:", error);
+      return [];
+    }
+
+    return (data || []).map((row: any) => ({
+      id: row.id,
+      text: row.text,
+      similarity: 1 - row.distance, // convert distance back to similarity
+      source: row.source,
+      created_at: row.created_at,
+    }));
+  } catch (err) {
+    console.error("searchMemories failed:", err);
+    return [];
   }
-  if (normA === 0 || normB === 0) return 0;
-  return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
-// Search for similar memories
-export interface MemorySearchResult {
-  id: string;
-  text: string;
-  similarity: number;
-  timestamp: string;
-  source: "user" | "assistant" | "manual";
-}
+// ─── Add Memory ──────────────────────────────────────────────────────────────
 
-export function searchMemories(queryEmbedding: number[], threshold = 0.35, limit = 5): MemorySearchResult[] {
-  const currentMemories = loadMemories();
-  const scored = currentMemories
-    .map((mem) => {
-      const similarity = cosineSimilarity(queryEmbedding, mem.embedding);
-      return {
-        id: mem.id,
-        text: mem.text,
-        similarity,
-        timestamp: mem.timestamp,
-        source: mem.source,
-      };
-    })
-    // Filter out very low similarities and exact duplicates of the query if score is 1.0 on identical items
-    .filter((mem) => mem.similarity >= threshold)
-    .sort((a, b) => b.similarity - a.similarity);
-
-  return scored.slice(0, limit);
-}
-
-// Add a memory
 export async function addMemory(
+  userId: string,
   text: string,
   source: "user" | "assistant" | "manual",
-  ai: GoogleGenAI
-): Promise<MemoryEntry | null> {
+  ai: GoogleGenAI,
+  existingEmbedding?: number[]
+): Promise<boolean> {
   const trimmed = text.trim();
-  // Don't save very short or empty messages
-  if (trimmed.length < 5) return null;
+  if (trimmed.length < 5) return false;
 
-  const embedding = await getEmbedding(trimmed, ai);
-  if (!embedding) return null;
+  const embedding = existingEmbedding ?? await getEmbedding(trimmed, ai);
+  if (!embedding) return false;
 
-  const currentMemories = loadMemories();
-  
-  // Check if a highly similar memory already exists to prevent duplicate clutter
-  const duplicateMatch = currentMemories.find((mem) => {
-    const similarity = cosineSimilarity(embedding, mem.embedding);
-    return similarity > 0.95; // virtually identical
+  // Check for near-duplicates first (similarity > 0.95)
+  const existing = await searchMemories(userId, embedding, 0.95, 1);
+  if (existing.length > 0) return true; // already exists, skip
+
+  const embeddingStr = `[${embedding.join(",")}]`;
+
+  const { error } = await supabaseAdmin.from("memories").insert({
+    user_id: userId,
+    text: trimmed,
+    embedding: embeddingStr,
+    source,
   });
 
-  if (duplicateMatch) {
-    return duplicateMatch;
+  if (error) {
+    console.error("addMemory insert error:", error);
+    return false;
   }
-
-  const newMemory: MemoryEntry = {
-    id: `mem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    text: trimmed,
-    embedding,
-    timestamp: getFormattedTimestamp(),
-    source,
-  };
-
-  currentMemories.push(newMemory);
-  saveMemories(currentMemories);
-  return newMemory;
-}
-
-// Delete a specific memory
-export function deleteMemory(id: string): boolean {
-  const currentMemories = loadMemories();
-  const filtered = currentMemories.filter((mem) => mem.id !== id);
-  if (filtered.length === currentMemories.length) return false;
-  saveMemories(filtered);
   return true;
 }
 
-// Clear all memories
-export function clearAllMemories(): void {
-  saveMemories([]);
+// ─── List Memories ───────────────────────────────────────────────────────────
+
+export async function getMemoriesForUser(
+  userId: string
+): Promise<{ id: string; text: string; source: string; created_at: string }[]> {
+  const { data, error } = await supabaseAdmin
+    .from("memories")
+    .select("id, text, source, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false });
+
+  if (error) return [];
+  return data || [];
+}
+
+// ─── Delete Memory ───────────────────────────────────────────────────────────
+
+export async function deleteMemory(userId: string, memoryId: string): Promise<boolean> {
+  const { error } = await supabaseAdmin
+    .from("memories")
+    .delete()
+    .eq("id", memoryId)
+    .eq("user_id", userId); // ownership check — can only delete your own memories
+
+  return !error;
+}
+
+// ─── Clear All Memories ──────────────────────────────────────────────────────
+
+export async function clearAllMemories(userId: string): Promise<void> {
+  await supabaseAdmin.from("memories").delete().eq("user_id", userId);
 }

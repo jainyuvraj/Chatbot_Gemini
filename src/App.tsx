@@ -1,1268 +1,1083 @@
-import React, { useState, useEffect, useRef } from "react";
-import { 
-  Send, 
-  Sparkles, 
-  Search, 
-  Trash2, 
-  Download, 
-  Image, 
-  Volume2, 
-  VolumeX, 
-  Copy, 
-  Check, 
-  Globe, 
-  X, 
-  RefreshCw, 
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import {
+  Send,
+  Sparkles,
+  Search,
+  Trash2,
+  Download,
+  Image,
+  Volume2,
+  VolumeX,
+  Copy,
+  Check,
+  Globe,
+  X,
+  RefreshCw,
   Info,
   ArrowDown,
   Brain,
   Database,
-  Plus
+  Plus,
+  LogOut,
+  MessageSquare,
+  ChevronLeft,
+  Zap,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import Markdown from "react-markdown";
 
-import { 
-  Message, 
-  PERSONALITIES, 
-  Personality, 
-  STARTER_PROMPTS, 
-  StarterPrompt 
+import {
+  Message,
+  User,
+  Chat,
+  PERSONALITIES,
+  Personality,
+  STARTER_PROMPTS,
+  StarterPrompt,
 } from "./types";
 
+// ─── Auth Gate ────────────────────────────────────────────────────────────────
+
+function LoginScreen() {
+  return (
+    <div
+      className="flex items-center justify-center min-h-screen"
+      style={{
+        background:
+          "radial-gradient(circle at 20% 20%, #1e1b4b 0%, #020617 50%), radial-gradient(circle at 80% 80%, #312e81 0%, #020617 50%)",
+      }}
+    >
+      <motion.div
+        initial={{ opacity: 0, y: 30, scale: 0.95 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.5, ease: "easeOut" }}
+        className="flex flex-col items-center gap-8 p-10 max-w-md w-full mx-4"
+      >
+        {/* Logo */}
+        <div className="flex flex-col items-center gap-4">
+          <div className="relative">
+            <div className="absolute inset-0 bg-indigo-500/20 rounded-3xl blur-2xl scale-150" />
+            <div className="relative bg-gradient-to-br from-indigo-500 to-violet-600 text-white p-5 rounded-2xl shadow-2xl shadow-indigo-500/30">
+              <Sparkles className="w-10 h-10" />
+            </div>
+          </div>
+          <div className="text-center">
+            <h1 className="text-3xl font-bold text-white tracking-tight">Gemini Chatbot</h1>
+            <p className="text-slate-400 mt-2 text-sm">
+              Your personal AI with semantic memory & multi-chat history
+            </p>
+          </div>
+        </div>
+
+        {/* Features */}
+        <div className="w-full space-y-2.5">
+          {[
+            { icon: "🧠", text: "Semantic memory across all your chats" },
+            { icon: "💬", text: "Separate context per chat session" },
+            { icon: "🔍", text: "Google Search grounding (live data)" },
+            { icon: "🖼️", text: "Multimodal — send images to analyze" },
+          ].map((f, i) => (
+            <div
+              key={i}
+              className="flex items-center gap-3 bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm text-slate-300"
+            >
+              <span className="text-lg">{f.icon}</span>
+              <span>{f.text}</span>
+            </div>
+          ))}
+        </div>
+
+        {/* Sign in Button */}
+        <a
+          href="/api/auth/google"
+          id="google-signin-btn"
+          className="w-full flex items-center justify-center gap-3 bg-white text-slate-800 font-semibold px-6 py-3.5 rounded-xl hover:bg-slate-100 transition shadow-lg shadow-black/20 text-sm"
+        >
+          <svg className="w-5 h-5" viewBox="0 0 24 24">
+            <path
+              d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+              fill="#4285F4"
+            />
+            <path
+              d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+              fill="#34A853"
+            />
+            <path
+              d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+              fill="#FBBC05"
+            />
+            <path
+              d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+              fill="#EA4335"
+            />
+          </svg>
+          Continue with Google
+        </a>
+
+        <p className="text-xs text-slate-500 text-center">
+          By signing in, your chats and memories are stored securely and privately per account.
+        </p>
+      </motion.div>
+    </div>
+  );
+}
+
+// ─── Main App ─────────────────────────────────────────────────────────────────
+
 export default function App() {
-  // State
+  // ── Auth state ─────────────────────────────────────────────────────────────
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  // ── Chat list (sidebar) ────────────────────────────────────────────────────
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  // ── Messages ───────────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // ── Features ───────────────────────────────────────────────────────────────
   const [enableSearch, setEnableSearch] = useState(false);
+  const [globalMemory, setGlobalMemory] = useState(false); // Memory toggle
   const [currentPersonality, setCurrentPersonality] = useState<Personality>(PERSONALITIES[0]);
   const [attachedImage, setAttachedImage] = useState<{
     base64: string;
     mimeType: string;
     name: string;
   } | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+
+  // ── UI state ───────────────────────────────────────────────────────────────
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [serverOnline, setServerOnline] = useState<boolean | null>(null);
   const [showScrollDown, setShowScrollDown] = useState(false);
 
-  // Semantic Memory States
-  const [allMemories, setAllMemories] = useState<{ id: string; text: string; timestamp: string; source: "user" | "assistant" | "manual" }[]>([]);
+  // ── Memory Vault ───────────────────────────────────────────────────────────
+  const [allMemories, setAllMemories] = useState<
+    { id: string; text: string; source: string; created_at: string }[]
+  >([]);
   const [showMemoryVault, setShowMemoryVault] = useState(false);
   const [manualMemoryText, setManualMemoryText] = useState("");
-  const [memorySearchQuery, setMemorySearchQuery] = useState("");
-  const [memorySearchResults, setMemorySearchResults] = useState<{ id: string; text: string; timestamp: string; similarity: number; source: "user" | "assistant" | "manual" }[] | null>(null);
   const [isMemoriesLoading, setIsMemoriesLoading] = useState(false);
-  const [isSearchingMemories, setIsSearchingMemories] = useState(false);
   const [isAddingMemory, setIsAddingMemory] = useState(false);
 
-  // Refs
+  // ── Refs ───────────────────────────────────────────────────────────────────
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
 
-  // Load chat from localStorage on mount
+  // ── On mount: check auth ───────────────────────────────────────────────────
   useEffect(() => {
-    try {
-      const savedMessages = localStorage.getItem("gemini_chat_messages");
-      if (savedMessages) {
-        setMessages(JSON.parse(savedMessages));
-      }
-      
-      const savedSearch = localStorage.getItem("gemini_chat_search_enabled");
-      if (savedSearch) {
-        setEnableSearch(JSON.parse(savedSearch));
-      }
-
-      const savedPersId = localStorage.getItem("gemini_chat_personality_id");
-      if (savedPersId) {
-        const found = PERSONALITIES.find(p => p.id === savedPersId);
-        if (found) setCurrentPersonality(found);
-      }
-    } catch (e) {
-      console.error("Failed to load initial data", e);
-    }
-
-    // Ping server health
-    fetch("/api/health")
-      .then(res => res.json())
-      .then(data => {
-        setServerOnline(data.status === "ok" && data.hasApiKey);
-        if (!data.hasApiKey) {
-          setError("GEMINI_API_KEY is not defined in the backend environment. Please configure it in your Secrets panel.");
-        }
+    fetch("/api/auth/me")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.id) setUser(data);
       })
-      .catch(err => {
-        console.error("Backend healthcheck failed:", err);
-        setServerOnline(false);
-        setError("Could not connect to the backend server. Make sure the server is fully started.");
-      });
+      .catch(() => {})
+      .finally(() => setAuthLoading(false));
   }, []);
 
-  // Save messages to localStorage
+  // ── Once authenticated: load chat list ─────────────────────────────────────
   useEffect(() => {
-    localStorage.setItem("gemini_chat_messages", JSON.stringify(messages));
-  }, [messages]);
+    if (!user) return;
+    loadChats();
+    // restore last settings
+    const savedSearch = localStorage.getItem("gc_search");
+    const savedMemory = localStorage.getItem("gc_global_memory");
+    const savedPers = localStorage.getItem("gc_personality");
+    if (savedSearch) setEnableSearch(JSON.parse(savedSearch));
+    if (savedMemory) setGlobalMemory(JSON.parse(savedMemory));
+    if (savedPers) {
+      const found = PERSONALITIES.find((p) => p.id === savedPers);
+      if (found) setCurrentPersonality(found);
+    }
+  }, [user]);
 
-  // Save settings
-  useEffect(() => {
-    localStorage.setItem("gemini_chat_search_enabled", JSON.stringify(enableSearch));
-  }, [enableSearch]);
+  // ── Persist settings ───────────────────────────────────────────────────────
+  useEffect(() => { localStorage.setItem("gc_search", JSON.stringify(enableSearch)); }, [enableSearch]);
+  useEffect(() => { localStorage.setItem("gc_global_memory", JSON.stringify(globalMemory)); }, [globalMemory]);
+  useEffect(() => { localStorage.setItem("gc_personality", currentPersonality.id); }, [currentPersonality]);
 
-  useEffect(() => {
-    localStorage.setItem("gemini_chat_personality_id", currentPersonality.id);
-  }, [currentPersonality]);
+  // ── Scroll ─────────────────────────────────────────────────────────────────
+  const scrollToBottom = () => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  useEffect(() => { scrollToBottom(); }, [messages, isLoading]);
 
-  // Monitor scrolling to show "Scroll Down" button
   const handleScroll = () => {
     if (!chatContainerRef.current) return;
     const { scrollTop, scrollHeight, clientHeight } = chatContainerRef.current;
-    // Show button if user scrolled up more than 300px from the bottom
-    const isAtBottom = scrollHeight - scrollTop - clientHeight < 300;
-    setShowScrollDown(!isAtBottom && messages.length > 0);
+    setShowScrollDown(scrollHeight - scrollTop - clientHeight > 300 && messages.length > 0);
   };
 
-  // Scroll to bottom
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages, isLoading]);
-
-  // Handle Drag & Drop
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    
-    const files = e.dataTransfer.files;
-    if (files && files.length > 0) {
-      handleImageFile(files[0]);
+  // ── Load chats ─────────────────────────────────────────────────────────────
+  const loadChats = async () => {
+    const res = await fetch("/api/chats");
+    if (res.ok) {
+      const data: Chat[] = await res.json();
+      setChats(data);
     }
   };
 
-  // Handle file input selection
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      handleImageFile(files[0]);
+  // ── Create new chat ────────────────────────────────────────────────────────
+  const createNewChat = async () => {
+    const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "New Chat" }) });
+    if (res.ok) {
+      const newChat: Chat = await res.json();
+      setChats((prev) => [newChat, ...prev]);
+      setActiveChatId(newChat.id);
+      setMessages([]);
+      setError(null);
     }
   };
 
-  // Process selected image
-  const handleImageFile = (file: File) => {
-    if (!file.type.startsWith("image/")) {
-      setError("Please upload an image file (PNG, JPEG, WEBP, etc.)");
-      return;
-    }
-
-    if (file.size > 8 * 1024 * 1024) {
-      setError("Image size exceeds 8MB limit.");
-      return;
-    }
-
+  // ── Select a chat from sidebar ─────────────────────────────────────────────
+  const selectChat = async (chatId: string) => {
+    setActiveChatId(chatId);
+    setMessages([]);
     setError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setAttachedImage({
-          base64: reader.result,
-          mimeType: file.type,
-          name: file.name
-        });
-      }
-    };
-    reader.onerror = () => {
-      setError("Failed to read image file.");
-    };
-    reader.readAsDataURL(file);
+    const res = await fetch(`/api/chats/${chatId}/messages`);
+    if (res.ok) {
+      const data = await res.json();
+      // Convert DB messages to UI Message format
+      setMessages(
+        data.map((m: any) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          timestamp: new Date(m.created_at).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        }))
+      );
+    }
   };
 
-  // Clear attached image
-  const removeAttachedImage = () => {
-    setAttachedImage(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
+  // ── Delete a chat ──────────────────────────────────────────────────────────
+  const deleteChat = async (chatId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm("Delete this chat and all its messages?")) return;
+    await fetch(`/api/chats/${chatId}`, { method: "DELETE" });
+    setChats((prev) => prev.filter((c) => c.id !== chatId));
+    if (activeChatId === chatId) {
+      setActiveChatId(null);
+      setMessages([]);
+    }
   };
 
-  // Send message
+  // ── Send message ───────────────────────────────────────────────────────────
   const handleSendMessage = async (textToSend?: string) => {
     const text = textToSend !== undefined ? textToSend : input;
     if (!text.trim() && !attachedImage) return;
-
-    // Check online status
-    if (serverOnline === false) {
-      setError("The server appears offline. Verify server status and keys.");
+    if (!activeChatId) {
+      // Auto-create a chat if none is selected
+      const res = await fetch("/api/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "New Chat" }) });
+      if (!res.ok) return;
+      const newChat: Chat = await res.json();
+      setChats((prev) => [newChat, ...prev]);
+      setActiveChatId(newChat.id);
+      // recurse with new chat id set
+      setTimeout(() => handleSendMessage(text), 50);
       return;
     }
 
-    // Set loading state and clear input / preview
     setIsLoading(true);
     setError(null);
     if (textToSend === undefined) setInput("");
 
-    // Create user message object
-    const userMessageId = "msg_" + Date.now();
+    const userMsgId = "msg_" + Date.now();
     const newUserMsg: Message = {
-      id: userMessageId,
+      id: userMsgId,
       role: "user",
       content: text,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      image: attachedImage ? {
-        base64: attachedImage.base64,
-        mimeType: attachedImage.mimeType
-      } : undefined
+      image: attachedImage ? { base64: attachedImage.base64, mimeType: attachedImage.mimeType } : undefined,
     };
+    setMessages((prev) => [...prev, newUserMsg]);
 
-    // Append user message immediately
-    const updatedMessages = [...messages, newUserMsg];
-    setMessages(updatedMessages);
-
-    // Save image ref to include in call, then clear UI attachment
     const currentAttachment = attachedImage;
     setAttachedImage(null);
 
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: text,
-          history: messages, // Send history (which doesn't include the current user message yet)
+          chatId: activeChatId,
           systemInstruction: currentPersonality.systemInstruction,
           enableSearch,
-          attachedImage: currentAttachment ? {
-            base64: currentAttachment.base64,
-            mimeType: currentAttachment.mimeType
-          } : undefined
-        })
+          globalMemory,
+          attachedImage: currentAttachment
+            ? { base64: currentAttachment.base64, mimeType: currentAttachment.mimeType }
+            : undefined,
+        }),
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Failed to fetch response from Gemini API");
+        const errData = await response.json();
+        throw new Error(errData.error || "Failed to get response from Gemini");
       }
 
       const data = await response.json();
 
-      // Create AI response message
-      const aiMessage: Message = {
-        id: "msg_" + (Date.now() + 1),
-        role: "assistant",
-        content: data.text,
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        groundingMetadata: data.groundingMetadata,
-        retrievedMemories: data.retrievedMemories
-      };
+      // If this was the first message, update chat title in sidebar
+      if (data.autoTitle) {
+        setChats((prev) =>
+          prev.map((c) => (c.id === activeChatId ? { ...c, title: data.autoTitle } : c))
+        );
+      }
 
-      setMessages(prev => [...prev, aiMessage]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: "msg_" + (Date.now() + 1),
+          role: "assistant",
+          content: data.text,
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          groundingMetadata: data.groundingMetadata,
+          retrievedMemories: data.retrievedMemories,
+        },
+      ]);
     } catch (err: any) {
-      console.error(err);
-      setError(err.message || "An unexpected error occurred. Please try again.");
-      // Keep user's input intact so they can retry
+      setError(err.message || "An unexpected error occurred.");
       if (textToSend === undefined) setInput(text);
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Clear Chat history
-  const handleClearHistory = () => {
-    if (window.confirm("Are you sure you want to clear your conversation history?")) {
-      setMessages([]);
-      setError(null);
-      if (speakingId) {
-        window.speechSynthesis?.cancel();
-        setSpeakingId(null);
+  // ── Logout ─────────────────────────────────────────────────────────────────
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setUser(null);
+    setMessages([]);
+    setChats([]);
+    setActiveChatId(null);
+  };
+
+  // ── Image handling ─────────────────────────────────────────────────────────
+  const handleImageFile = (file: File) => {
+    if (!file.type.startsWith("image/")) { setError("Please upload an image file."); return; }
+    if (file.size > 8 * 1024 * 1024) { setError("Image exceeds 8MB limit."); return; }
+    setError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setAttachedImage({ base64: reader.result, mimeType: file.type, name: file.name });
       }
-    }
+    };
+    reader.readAsDataURL(file);
   };
 
-  // Copy code/text to clipboard
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files?.[0]) handleImageFile(e.target.files[0]);
+  };
+
+  // ── Memory vault ───────────────────────────────────────────────────────────
+  const fetchMemories = async () => {
+    setIsMemoriesLoading(true);
+    const res = await fetch("/api/memories");
+    if (res.ok) setAllMemories(await res.json());
+    setIsMemoriesLoading(false);
+  };
+
+  const handleAddManualMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (manualMemoryText.trim().length < 5) return;
+    setIsAddingMemory(true);
+    const res = await fetch("/api/memories/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: manualMemoryText.trim() }),
+    });
+    if (res.ok) { setManualMemoryText(""); fetchMemories(); }
+    setIsAddingMemory(false);
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    if (!window.confirm("Delete this memory?")) return;
+    await fetch(`/api/memories/${id}`, { method: "DELETE" });
+    fetchMemories();
+  };
+
+  // ── Copy / Speak ───────────────────────────────────────────────────────────
   const handleCopyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text)
-      .then(() => {
-        setCopiedId(id);
-        setTimeout(() => setCopiedId(null), 2000);
-      })
-      .catch(err => {
-        console.error("Failed to copy", err);
-      });
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 2000);
+    });
   };
 
-  // Text to Speech
   const handleToggleSpeak = (text: string, id: string) => {
-    if (!("speechSynthesis" in window)) {
-      alert("Text-to-speech is not supported in your browser.");
-      return;
-    }
-
-    if (speakingId === id) {
-      window.speechSynthesis.cancel();
-      setSpeakingId(null);
-      return;
-    }
-
+    if (!("speechSynthesis" in window)) return;
+    if (speakingId === id) { window.speechSynthesis.cancel(); setSpeakingId(null); return; }
     window.speechSynthesis.cancel();
-
-    // Clean markdown before speaking
-    const cleanText = text
-      .replace(/[*_`#\-+]/g, "")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/```[\s\S]*?```/g, "[Code snippet]");
-
+    const cleanText = text.replace(/[*_`#\-+]/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/```[\s\S]*?```/g, "[Code]");
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.onend = () => setSpeakingId(null);
-    utterance.onerror = () => setSpeakingId(null);
-
     setSpeakingId(id);
     window.speechSynthesis.speak(utterance);
   };
 
-  // Export Chat to Markdown
+  // ── Export ─────────────────────────────────────────────────────────────────
   const handleExportChat = () => {
     if (messages.length === 0) return;
-
-    let mdContent = `# Chat Session with Gemini AI (${currentPersonality.name})\n`;
-    mdContent += `Exported on: ${new Date().toLocaleString()}\n\n---\n\n`;
-
-    messages.forEach(msg => {
-      const sender = msg.role === "user" ? "User" : "Gemini";
-      mdContent += `### **${sender}** *(${msg.timestamp})*\n\n`;
-      if (msg.image) {
-        mdContent += `*[Attached Image]* \n\n`;
-      }
-      mdContent += `${msg.content}\n\n`;
-      
-      // Grounding sources
-      if (msg.groundingMetadata?.groundingChunks?.length) {
-        mdContent += `*Sources:*\n`;
-        msg.groundingMetadata.groundingChunks.forEach(chunk => {
-          if (chunk.web) {
-            mdContent += `- [${chunk.web.title}](${chunk.web.uri})\n`;
-          }
-        });
-        mdContent += `\n`;
-      }
-      mdContent += `---\n\n`;
+    let md = `# Chat Export (${currentPersonality.name})\nExported: ${new Date().toLocaleString()}\n\n---\n\n`;
+    messages.forEach((msg) => {
+      md += `### **${msg.role === "user" ? "You" : "Gemini"}** *(${msg.timestamp})*\n\n${msg.content}\n\n---\n\n`;
     });
-
-    const blob = new Blob([mdContent], { type: "text/markdown;charset=utf-8" });
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `gemini-chat-history-${Date.now()}.md`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const a = document.createElement("a");
+    a.href = url; a.download = `chat-${Date.now()}.md`;
+    document.body.appendChild(a); a.click();
+    document.body.removeChild(a); URL.revokeObjectURL(url);
   };
 
-  // --- SEMANTIC MEMORY VAULT ACTIONS ---
+  // ── Render ─────────────────────────────────────────────────────────────────
 
-  // Fetch all memories
-  const fetchMemories = async () => {
-    try {
-      setIsMemoriesLoading(true);
-      const res = await fetch("/api/memories");
-      if (res.ok) {
-        const data = await res.json();
-        setAllMemories(data);
-      } else {
-        const err = await res.json();
-        setError(err.error || "Failed to load memories from vector database.");
-      }
-    } catch (err) {
-      console.error("Failed to load memories:", err);
-    } finally {
-      setIsMemoriesLoading(false);
-    }
-  };
+  if (authLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen" style={{ background: "radial-gradient(circle at top left, #1e1b4b, #020617)" }}>
+        <div className="flex flex-col items-center gap-3">
+          <Sparkles className="w-8 h-8 text-indigo-400 animate-pulse" />
+          <p className="text-slate-400 text-sm">Loading...</p>
+        </div>
+      </div>
+    );
+  }
 
-  // Add memory manually
-  const handleAddManualMemory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!manualMemoryText.trim() || manualMemoryText.trim().length < 5) return;
-
-    try {
-      setIsAddingMemory(true);
-      const res = await fetch("/api/memories/add", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: manualMemoryText.trim() })
-      });
-
-      if (res.ok) {
-        setManualMemoryText("");
-        await fetchMemories();
-        setMemorySearchResults(null);
-      } else {
-        const err = await res.json();
-        setError(err.error || "Failed to save manual semantic memory.");
-      }
-    } catch (err) {
-      console.error("Add memory failed:", err);
-    } finally {
-      setIsAddingMemory(false);
-    }
-  };
-
-  // Delete memory
-  const handleDeleteMemory = async (id: string) => {
-    if (!window.confirm("Are you sure you want to delete this memory from the vector database? The bot will no longer recall this fact.")) return;
-
-    try {
-      const res = await fetch(`/api/memories/${id}`, {
-        method: "DELETE"
-      });
-
-      if (res.ok) {
-        await fetchMemories();
-        if (memorySearchResults) {
-          setMemorySearchResults(prev => prev ? prev.filter(m => m.id !== id) : null);
-        }
-      } else {
-        const err = await res.json();
-        setError(err.error || "Failed to delete memory.");
-      }
-    } catch (err) {
-      console.error("Delete memory failed:", err);
-    }
-  };
-
-  // Clear all memories
-  const handleClearAllMemories = async () => {
-    if (!window.confirm("CRITICAL WARNING: This will permanently delete all vector memories from the database. This cannot be undone. Are you sure you want to clear all semantic memory?")) return;
-
-    try {
-      const res = await fetch("/api/memories", {
-        method: "DELETE"
-      });
-
-      if (res.ok) {
-        setAllMemories([]);
-        setMemorySearchResults(null);
-      } else {
-        const err = await res.json();
-        setError(err.error || "Failed to clear memory database.");
-      }
-    } catch (err) {
-      console.error("Clear all memories failed:", err);
-    }
-  };
-
-  // Search memories
-  const handleSearchMemories = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!memorySearchQuery.trim()) {
-      setMemorySearchResults(null);
-      return;
-    }
-
-    try {
-      setIsSearchingMemories(true);
-      const res = await fetch("/api/memories/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: memorySearchQuery.trim() })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setMemorySearchResults(data);
-      } else {
-        const err = await res.json();
-        setError(err.error || "Semantic vector search failed.");
-      }
-    } catch (err) {
-      console.error("Memory search failed:", err);
-    } finally {
-      setIsSearchingMemories(false);
-    }
-  };
+  if (!user) return <LoginScreen />;
 
   return (
-    <div 
-      className={`flex flex-col h-screen text-slate-100 font-sans transition-all duration-300 relative ${
-        isDragging ? "scale-[0.99] border-2 border-dashed border-indigo-400" : ""
-      }`}
-      style={{
-        background: "radial-gradient(circle at top left, #1e1b4b, #020617), radial-gradient(circle at bottom right, #312e81, #020617)"
-      }}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
+    <div
+      className={`flex h-screen text-slate-100 font-sans overflow-hidden ${isDragging ? "ring-2 ring-inset ring-indigo-400" : ""}`}
+      style={{ background: "radial-gradient(circle at top left, #1e1b4b, #020617), radial-gradient(circle at bottom right, #312e81, #020617)" }}
+      onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+      onDragLeave={(e) => { e.preventDefault(); setIsDragging(false); }}
+      onDrop={(e) => { e.preventDefault(); setIsDragging(false); if (e.dataTransfer.files[0]) handleImageFile(e.dataTransfer.files[0]); }}
     >
-      {/* Header */}
-      <header className="bg-slate-950/20 backdrop-blur-md border-b border-white/10 px-4 py-3.5 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 z-10">
-        <div className="flex items-center gap-3">
-          <div className="bg-indigo-600 text-white p-2.5 rounded-xl shadow-lg shadow-indigo-500/20">
-            <Sparkles className="w-5 h-5 animate-pulse" />
-          </div>
-          <div>
-            <h1 id="app-title" className="font-semibold text-lg text-white tracking-tight flex items-center gap-2">
-              Gemini Chatbot
-              <span className="text-[10px] bg-indigo-500/20 text-indigo-300 font-medium px-2 py-0.5 rounded-full border border-indigo-500/30">
-                Gemini 3.5 Flash
-              </span>
-            </h1>
-            <p className="text-xs text-slate-400">
-              Interactive workspace with free API grounding & personalities
-            </p>
-          </div>
-        </div>
-
-        {/* Global Toolbar */}
-        <div className="flex items-center flex-wrap gap-2.5">
-          {/* Memory Vault button */}
-          <button
-            onClick={() => {
-              setShowMemoryVault(prev => !prev);
-              if (!showMemoryVault) {
-                fetchMemories();
-              }
-            }}
-            title="Open Semantic Memory Vault (Vector Database)"
-            className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg transition border cursor-pointer ${
-              showMemoryVault 
-                ? "bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/20" 
-                : "bg-white/5 border-white/10 text-slate-300 hover:bg-white/10 hover:text-white"
-            }`}
+      {/* ── Sidebar ─────────────────────────────────────────────────────────── */}
+      <AnimatePresence>
+        {sidebarOpen && (
+          <motion.aside
+            initial={{ width: 0, opacity: 0 }}
+            animate={{ width: 260, opacity: 1 }}
+            exit={{ width: 0, opacity: 0 }}
+            transition={{ type: "spring", damping: 25, stiffness: 200 }}
+            className="flex flex-col bg-slate-950/80 backdrop-blur-xl border-r border-white/10 overflow-hidden shrink-0"
           >
-            <Brain className="w-3.5 h-3.5" />
-            <span>Memory Vault</span>
-          </button>
-
-          {/* Export button */}
-          <button
-            onClick={handleExportChat}
-            disabled={messages.length === 0}
-            title="Export chat history as Markdown"
-            className="flex items-center gap-1.5 text-xs font-medium text-slate-300 bg-white/5 hover:bg-white/10 border border-white/10 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-2 rounded-lg transition"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export Logs</span>
-          </button>
-
-          {/* Reset button */}
-          <button
-            onClick={handleClearHistory}
-            disabled={messages.length === 0}
-            title="Clear current session"
-            className="flex items-center gap-1.5 text-xs font-medium text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-2 rounded-lg transition"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Clear Chat</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Main Container */}
-      <main className="flex-1 flex overflow-hidden relative">
-        {/* Chat Canvas (Left Panel) */}
-        <div className="flex-1 flex flex-col overflow-hidden relative border-r border-white/5">
-        
-        {/* Error Notification Bar */}
-        <AnimatePresence>
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              className="bg-rose-50 border-b border-rose-200 px-4 py-3 flex items-center justify-between text-rose-800 text-xs sm:text-sm font-medium z-20"
-            >
+            {/* Sidebar header */}
+            <div className="p-4 border-b border-white/10 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 shrink-0 text-rose-500" />
-                <span>{error}</span>
+                <div className="bg-indigo-600 p-1.5 rounded-lg">
+                  <Sparkles className="w-3.5 h-3.5 text-white" />
+                </div>
+                <span className="text-sm font-semibold text-white">Gemini</span>
               </div>
-              <button 
-                onClick={() => setError(null)}
-                className="text-rose-400 hover:text-rose-600 p-1"
+              <button
+                onClick={createNewChat}
+                id="new-chat-btn"
+                className="flex items-center gap-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1.5 rounded-lg transition shadow-lg shadow-indigo-600/20"
+                title="New Chat"
               >
-                <X className="w-4 h-4" />
+                <Plus className="w-3.5 h-3.5" />
+                New
               </button>
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </div>
 
-        {/* Personality Config Panel */}
-        <section className="bg-white/5 border-b border-white/10 backdrop-blur-md p-3 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            <span>Bot Personality:</span>
-          </div>
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full md:w-auto">
-            {PERSONALITIES.map((pers) => {
-              const active = currentPersonality.id === pers.id;
-              return (
-                <button
-                  key={pers.id}
-                  onClick={() => {
-                    setCurrentPersonality(pers);
-                    setError(null);
-                  }}
-                  className={`flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg border transition ${
-                    active 
-                      ? "bg-indigo-600 text-white border-indigo-500 shadow-lg shadow-indigo-500/25" 
-                      : "bg-white/5 text-slate-300 border-white/10 hover:bg-white/10 hover:text-white backdrop-blur-sm"
-                  }`}
-                  title={pers.description}
-                >
-                  <span className="text-sm">{pers.emoji}</span>
-                  <span>{pers.name}</span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Chat Message Box */}
-        <div 
-          ref={chatContainerRef}
-          onScroll={handleScroll}
-          className="flex-1 overflow-y-auto px-4 py-6 space-y-6 relative"
-          style={{ scrollbarWidth: "thin" }}
-        >
-          {messages.length === 0 ? (
-            /* Welcome / Onboarding Screen */
-            <div className="max-w-2xl mx-auto text-center py-8 space-y-8">
-              <div className="space-y-3">
-                <div className="inline-flex items-center justify-center bg-indigo-500/10 text-indigo-400 w-16 h-16 rounded-2xl mb-2 border border-indigo-500/20 shadow-lg shadow-indigo-500/5">
-                  <Sparkles className="w-8 h-8" />
+            {/* Chat list */}
+            <div className="flex-1 overflow-y-auto py-2 space-y-0.5 px-2" style={{ scrollbarWidth: "thin" }}>
+              {chats.length === 0 ? (
+                <div className="text-center text-xs text-slate-500 py-8 px-4">
+                  <MessageSquare className="w-6 h-6 mx-auto mb-2 text-slate-600" />
+                  No chats yet. Click "New" to start!
                 </div>
-                <h2 className="text-2xl font-bold text-white tracking-tight">
-                  Welcome to Gemini Chatbot!
-                </h2>
-                <p className="text-slate-300 text-sm max-w-md mx-auto">
-                  Ask questions, debug code, analyze images, or browse real-time Google search indices in a highly interactive canvas.
-                </p>
-              </div>
-
-              {/* Starter Prompt List */}
-              <div className="space-y-4">
-                <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest">
-                  Try standard prompt seeds
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {STARTER_PROMPTS.map((starter, idx) => (
+              ) : (
+                chats.map((chat) => (
+                  <button
+                    key={chat.id}
+                    onClick={() => selectChat(chat.id)}
+                    className={`w-full text-left px-3 py-2.5 rounded-xl text-xs transition group flex items-center justify-between gap-2 ${
+                      activeChatId === chat.id
+                        ? "bg-indigo-600/20 border border-indigo-500/30 text-white"
+                        : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
+                    }`}
+                  >
+                    <span className="truncate flex-1">{chat.title}</span>
                     <button
-                      key={idx}
-                      onClick={() => handleSendMessage(starter.prompt)}
-                      className="flex items-start text-left gap-3 bg-white/5 border border-white/10 hover:border-indigo-500/50 hover:bg-white/10 text-slate-200 hover:-translate-y-0.5 transition duration-200 backdrop-blur-md"
+                      onClick={(e) => deleteChat(chat.id, e)}
+                      className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-red-400 p-0.5 rounded transition"
                     >
-                      <span className="text-lg bg-white/10 p-1.5 rounded-lg shrink-0">{starter.icon}</span>
-                      <div>
-                        <h4 className="text-xs font-semibold text-slate-200">{starter.label}</h4>
-                        <p className="text-xs text-slate-400 mt-1 line-clamp-2">{starter.prompt}</p>
-                      </div>
+                      <Trash2 className="w-3 h-3" />
                     </button>
-                  ))}
-                </div>
-              </div>
+                  </button>
+                ))
+              )}
+            </div>
 
-              {/* Prompt Help */}
-              <div className="inline-flex items-center gap-2 text-xs text-slate-300 bg-white/5 border border-white/10 px-3 py-1.5 rounded-full backdrop-blur-md">
-                <Info className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Drag and drop images directly into the box to start multimodal analysis!</span>
+            {/* User profile at bottom */}
+            <div className="p-3 border-t border-white/10 shrink-0">
+              <div className="flex items-center gap-2.5 px-1">
+                {user.picture ? (
+                  <img src={user.picture} alt={user.name} className="w-7 h-7 rounded-full border border-white/20" referrerPolicy="no-referrer" />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-indigo-600 flex items-center justify-center text-xs font-bold text-white">
+                    {user.name?.charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-medium text-slate-200 truncate">{user.name}</p>
+                  <p className="text-[10px] text-slate-500 truncate">{user.email}</p>
+                </div>
+                <button
+                  onClick={handleLogout}
+                  title="Sign out"
+                  className="text-slate-500 hover:text-red-400 p-1.5 rounded-lg hover:bg-white/5 transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
-          ) : (
-            /* Message list */
-            <div className="max-w-3xl mx-auto space-y-6">
-              {messages.map((msg) => {
-                const isUser = msg.role === "user";
-                return (
-                  <motion.div
-                    key={msg.id}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className={`flex gap-3.5 ${isUser ? "justify-end" : "justify-start"}`}
-                  >
-                    {/* Bot Avatar */}
-                    {!isUser && (
-                      <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center shrink-0 border border-indigo-500/20 shadow-lg shadow-indigo-500/5">
-                        <span className="text-xs font-bold">{currentPersonality.emoji}</span>
-                      </div>
-                    )}
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
-                    <div className={`flex flex-col max-w-[85%] ${isUser ? "items-end" : "items-start"}`}>
-                      {/* Attached Image Preview in Message Bubble */}
-                      {msg.image && (
-                        <div className="mb-2 rounded-xl overflow-hidden border border-white/10 max-w-sm shadow-xl shadow-black/25">
-                          <img 
-                            src={msg.image.base64} 
-                            alt="Uploaded attachment" 
-                            className="max-h-60 object-contain w-full bg-white/5"
-                            referrerPolicy="no-referrer"
-                          />
-                        </div>
-                      )}
+      {/* ── Main Content ─────────────────────────────────────────────────────── */}
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
 
-                      {/* Content Bubble */}
-                      <div 
-                        className={`p-4 rounded-2xl shadow-lg ${
-                          isUser 
-                            ? "bg-indigo-600 text-white rounded-tr-none shadow-indigo-600/15" 
-                            : "bg-white/5 border border-white/10 text-slate-100 rounded-tl-none backdrop-blur-xl shadow-black/15"
-                        }`}
+        {/* Header */}
+        <header className="bg-slate-950/20 backdrop-blur-md border-b border-white/10 px-4 py-3 flex items-center justify-between gap-3 shrink-0 z-10">
+          <div className="flex items-center gap-3">
+            {/* Sidebar toggle */}
+            <button
+              onClick={() => setSidebarOpen((p) => !p)}
+              className="p-2 text-slate-400 hover:text-white hover:bg-white/5 rounded-lg transition"
+              title="Toggle sidebar"
+            >
+              <ChevronLeft className={`w-4 h-4 transition-transform ${sidebarOpen ? "" : "rotate-180"}`} />
+            </button>
+            <div>
+              <h1 className="font-semibold text-base text-white flex items-center gap-2">
+                {activeChatId
+                  ? chats.find((c) => c.id === activeChatId)?.title || "Chat"
+                  : "Gemini Chatbot"}
+                <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30">
+                  Gemini 2.0 Flash
+                </span>
+              </h1>
+            </div>
+          </div>
+
+          {/* Toolbar */}
+          <div className="flex items-center flex-wrap gap-2">
+            {/* Memory Toggle */}
+            <button
+              onClick={() => setGlobalMemory((p) => !p)}
+              id="memory-toggle-btn"
+              title={globalMemory ? "Global memory ON — recalling memories across all chats" : "Memory OFF — using current chat only"}
+              className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg border transition cursor-pointer ${
+                globalMemory
+                  ? "bg-violet-600/80 border-violet-500 text-white shadow-lg shadow-violet-500/20"
+                  : "bg-white/5 border-white/10 text-slate-400 hover:text-white hover:bg-white/10"
+              }`}
+            >
+              <Brain className={`w-3.5 h-3.5 ${globalMemory ? "animate-pulse" : ""}`} />
+              <span>Memory {globalMemory ? "ON" : "OFF"}</span>
+              {/* Toggle pill */}
+              <span className={`ml-1 relative inline-flex h-4 w-7 rounded-full transition-colors ${globalMemory ? "bg-violet-400" : "bg-white/20"}`}>
+                <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${globalMemory ? "translate-x-3.5" : "translate-x-0.5"}`} />
+              </span>
+            </button>
+
+            {/* Memory Vault */}
+            <button
+              onClick={() => { setShowMemoryVault((p) => !p); if (!showMemoryVault) fetchMemories(); }}
+              className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg border transition cursor-pointer ${
+                showMemoryVault ? "bg-indigo-600 border-indigo-500 text-white" : "bg-white/5 border-white/10 text-slate-300 hover:bg-white/10"
+              }`}
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>Vault</span>
+            </button>
+
+            <button onClick={handleExportChat} disabled={messages.length === 0} className="flex items-center gap-1.5 text-xs text-slate-300 bg-white/5 hover:bg-white/10 border border-white/10 disabled:opacity-50 px-3 py-2 rounded-lg transition">
+              <Download className="w-3.5 h-3.5" />
+              <span>Export</span>
+            </button>
+
+            <button
+              onClick={async () => {
+                if (!activeChatId) return;
+                if (!window.confirm("Clear all messages in this chat?")) return;
+                // We delete and recreate the chat to clear messages
+                await fetch(`/api/chats/${activeChatId}`, { method: "DELETE" });
+                setChats((prev) => prev.filter((c) => c.id !== activeChatId));
+                setActiveChatId(null);
+                setMessages([]);
+              }}
+              disabled={messages.length === 0}
+              className="flex items-center gap-1.5 text-xs text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 disabled:opacity-50 px-3 py-2 rounded-lg transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Personality bar */}
+        <section className="bg-white/5 border-b border-white/10 p-2.5 flex items-center gap-2 flex-wrap shrink-0">
+          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mr-1">Personality:</span>
+          {PERSONALITIES.map((pers) => (
+            <button
+              key={pers.id}
+              onClick={() => setCurrentPersonality(pers)}
+              className={`flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border transition ${
+                currentPersonality.id === pers.id
+                  ? "bg-indigo-600 text-white border-indigo-500 shadow-lg shadow-indigo-500/25"
+                  : "bg-white/5 text-slate-300 border-white/10 hover:bg-white/10"
+              }`}
+              title={pers.description}
+            >
+              <span>{pers.emoji}</span>
+              <span>{pers.name}</span>
+            </button>
+          ))}
+        </section>
+
+        {/* Main: Chat + Vault */}
+        <main className="flex-1 flex overflow-hidden relative">
+
+          {/* Chat area */}
+          <div className="flex-1 flex flex-col overflow-hidden relative border-r border-white/5">
+
+            {/* Error bar */}
+            <AnimatePresence>
+              {error && (
+                <motion.div
+                  initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}
+                  className="bg-rose-950/80 border-b border-rose-500/30 px-4 py-2.5 flex items-center justify-between text-rose-300 text-xs z-20"
+                >
+                  <div className="flex items-center gap-2"><Info className="w-3.5 h-3.5 text-rose-400 shrink-0" /><span>{error}</span></div>
+                  <button onClick={() => setError(null)}><X className="w-4 h-4" /></button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Messages */}
+            <div
+              ref={chatContainerRef}
+              onScroll={handleScroll}
+              className="flex-1 overflow-y-auto px-4 py-6 space-y-6"
+              style={{ scrollbarWidth: "thin" }}
+            >
+              {!activeChatId || messages.length === 0 ? (
+                /* Welcome screen */
+                <div className="max-w-2xl mx-auto text-center py-8 space-y-8">
+                  <div className="space-y-3">
+                    <div className="inline-flex items-center justify-center bg-indigo-500/10 text-indigo-400 w-16 h-16 rounded-2xl mb-2 border border-indigo-500/20 shadow-lg">
+                      <Sparkles className="w-8 h-8" />
+                    </div>
+                    <h2 className="text-2xl font-bold text-white">
+                      {activeChatId ? "Start the conversation!" : "Welcome back, " + user.name.split(" ")[0] + "!"}
+                    </h2>
+                    <p className="text-slate-300 text-sm max-w-md mx-auto">
+                      {activeChatId
+                        ? "This is a fresh chat. Ask anything — your context is isolated from other chats."
+                        : "Select a chat from the sidebar or start a new one."}
+                    </p>
+                    {/* Memory status hint */}
+                    <div className={`inline-flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border ${
+                      globalMemory ? "bg-violet-500/10 border-violet-500/30 text-violet-300" : "bg-white/5 border-white/10 text-slate-400"
+                    }`}>
+                      <Brain className="w-3.5 h-3.5" />
+                      {globalMemory
+                        ? "Global memory ON — recalling context from all your past chats"
+                        : "Memory OFF — only this chat's context is used"}
+                    </div>
+                  </div>
+
+                  {activeChatId && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl mx-auto">
+                      {STARTER_PROMPTS.map((s, idx) => (
+                        <button
+                          key={idx}
+                          onClick={() => handleSendMessage(s.prompt)}
+                          className="flex items-start text-left gap-3 bg-white/5 border border-white/10 hover:border-indigo-500/50 hover:bg-white/10 text-slate-200 p-3 rounded-xl hover:-translate-y-0.5 transition"
+                        >
+                          <span className="text-lg bg-white/10 p-1.5 rounded-lg shrink-0">{s.icon}</span>
+                          <div>
+                            <h4 className="text-xs font-semibold text-slate-200">{s.label}</h4>
+                            <p className="text-xs text-slate-400 mt-1 line-clamp-2">{s.prompt}</p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {!activeChatId && (
+                    <button
+                      onClick={createNewChat}
+                      className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl text-sm font-semibold transition shadow-lg shadow-indigo-500/25"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Start New Chat
+                    </button>
+                  )}
+                </div>
+              ) : (
+                /* Message list */
+                <div className="max-w-3xl mx-auto space-y-6">
+                  {messages.map((msg) => {
+                    const isUser = msg.role === "user";
+                    return (
+                      <motion.div
+                        key={msg.id}
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className={`flex gap-3.5 ${isUser ? "justify-end" : "justify-start"}`}
                       >
-                        {isUser ? (
-                          <p className="whitespace-pre-wrap text-sm leading-relaxed text-white">{msg.content}</p>
-                        ) : (
-                          /* Markdown response rendering */
-                          <div className="markdown-body prose max-w-none text-sm space-y-2 leading-relaxed">
-                            <Markdown
-                              components={{
-                                h1: ({ children }) => <h1 className="text-lg font-bold text-white mt-4 mb-2">{children}</h1>,
-                                h2: ({ children }) => <h2 className="text-base font-bold text-white mt-3 mb-1.5">{children}</h2>,
-                                h3: ({ children }) => <h3 className="text-sm font-bold text-white mt-2.5 mb-1">{children}</h3>,
-                                p: ({ children }) => <p className="mb-2.5 last:mb-0 text-slate-200">{children}</p>,
-                                ul: ({ children }) => <ul className="list-disc pl-5 mb-3.5 space-y-1 text-slate-200">{children}</ul>,
-                                ol: ({ children }) => <ol className="list-decimal pl-5 mb-3.5 space-y-1 text-slate-200">{children}</ol>,
-                                li: ({ children }) => <li className="text-sm text-slate-300">{children}</li>,
-                                code: ({ children }) => <code className="bg-white/10 text-indigo-200 border border-white/5 px-1 py-0.5 rounded text-xs font-mono font-semibold">{children}</code>,
-                                pre: ({ children }) => (
-                                  <pre className="bg-slate-950/60 text-slate-100 p-3.5 rounded-xl overflow-x-auto my-3 text-xs font-mono border border-white/10 leading-normal select-all">
-                                    {children}
-                                  </pre>
-                                ),
-                                table: ({ children }) => (
-                                  <div className="overflow-x-auto my-4">
-                                    <table className="min-w-full divide-y divide-white/10 border border-white/10 rounded-lg text-xs">{children}</table>
-                                  </div>
-                                ),
-                                th: ({ children }) => <th className="bg-white/5 px-3 py-2 text-left font-semibold text-slate-200 border-b border-white/10">{children}</th>,
-                                td: ({ children }) => <td className="px-3 py-1.5 border-b border-white/5 text-slate-300">{children}</td>,
-                                blockquote: ({ children }) => <blockquote className="border-l-4 border-indigo-500 pl-4 italic text-slate-400 my-2">{children}</blockquote>,
-                              }}
-                            >
-                              {msg.content}
-                            </Markdown>
+                        {!isUser && (
+                          <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center shrink-0 border border-indigo-500/20">
+                            <span className="text-xs font-bold">{currentPersonality.emoji}</span>
                           </div>
                         )}
-                      </div>
-
-                      {/* Web Search Citations Accordion */}
-                      {!isUser && msg.groundingMetadata?.groundingChunks && msg.groundingMetadata.groundingChunks.length > 0 && (
-                        <div className="mt-2.5 w-full bg-white/5 border border-white/10 rounded-xl p-3 text-xs space-y-2 backdrop-blur-md shadow-lg shadow-black/5">
-                          <div className="flex items-center gap-1.5 font-semibold text-slate-300 text-[11px] uppercase tracking-wider">
-                            <Globe className="w-3.5 h-3.5 text-indigo-400" />
-                            <span>Search Grounding Citations</span>
+                        <div className={`flex flex-col max-w-[85%] ${isUser ? "items-end" : "items-start"}`}>
+                          {msg.image && (
+                            <div className="mb-2 rounded-xl overflow-hidden border border-white/10 max-w-sm shadow-xl">
+                              <img src={msg.image.base64} alt="Uploaded" className="max-h-60 object-contain w-full bg-white/5" referrerPolicy="no-referrer" />
+                            </div>
+                          )}
+                          <div className={`p-4 rounded-2xl shadow-lg ${
+                            isUser
+                              ? "bg-indigo-600 text-white rounded-tr-none"
+                              : "bg-white/5 border border-white/10 text-slate-100 rounded-tl-none backdrop-blur-xl"
+                          }`}>
+                            {isUser ? (
+                              <p className="whitespace-pre-wrap text-sm leading-relaxed">{msg.content}</p>
+                            ) : (
+                              <div className="markdown-body prose max-w-none text-sm space-y-2 leading-relaxed">
+                                <Markdown
+                                  components={{
+                                    h1: ({ children }) => <h1 className="text-lg font-bold text-white mt-4 mb-2">{children}</h1>,
+                                    h2: ({ children }) => <h2 className="text-base font-bold text-white mt-3 mb-1.5">{children}</h2>,
+                                    h3: ({ children }) => <h3 className="text-sm font-bold text-white mt-2.5 mb-1">{children}</h3>,
+                                    p: ({ children }) => <p className="mb-2.5 last:mb-0 text-slate-200">{children}</p>,
+                                    ul: ({ children }) => <ul className="list-disc pl-5 mb-3.5 space-y-1 text-slate-200">{children}</ul>,
+                                    ol: ({ children }) => <ol className="list-decimal pl-5 mb-3.5 space-y-1 text-slate-200">{children}</ol>,
+                                    li: ({ children }) => <li className="text-sm text-slate-300">{children}</li>,
+                                    code: ({ children }) => <code className="bg-white/10 text-indigo-200 border border-white/5 px-1 py-0.5 rounded text-xs font-mono">{children}</code>,
+                                    pre: ({ children }) => <pre className="bg-slate-950/60 text-slate-100 p-3.5 rounded-xl overflow-x-auto my-3 text-xs font-mono border border-white/10">{children}</pre>,
+                                    table: ({ children }) => <div className="overflow-x-auto my-4"><table className="min-w-full divide-y divide-white/10 border border-white/10 rounded-lg text-xs">{children}</table></div>,
+                                    th: ({ children }) => <th className="bg-white/5 px-3 py-2 text-left font-semibold text-slate-200 border-b border-white/10">{children}</th>,
+                                    td: ({ children }) => <td className="px-3 py-1.5 border-b border-white/5 text-slate-300">{children}</td>,
+                                    blockquote: ({ children }) => <blockquote className="border-l-4 border-indigo-500 pl-4 italic text-slate-400 my-2">{children}</blockquote>,
+                                  }}
+                                >
+                                  {msg.content}
+                                </Markdown>
+                              </div>
+                            )}
                           </div>
-                          
-                          {/* Search Queries used */}
-                          {msg.groundingMetadata.webSearchQueries && msg.groundingMetadata.webSearchQueries.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 items-center">
-                              <span className="text-[10px] text-slate-400">Queries:</span>
-                              {msg.groundingMetadata.webSearchQueries.map((query, qidx) => (
-                                <span key={qidx} className="bg-white/5 px-2 py-0.5 rounded text-[10px] font-mono border border-white/10 text-slate-300">
-                                  "{query}"
-                                </span>
-                              ))}
+
+                          {/* Citations */}
+                          {!isUser && msg.groundingMetadata?.groundingChunks && msg.groundingMetadata.groundingChunks.length > 0 && (
+                            <div className="mt-2.5 w-full bg-white/5 border border-white/10 rounded-xl p-3 text-xs space-y-2">
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-300 text-[11px] uppercase tracking-wider">
+                                <Globe className="w-3.5 h-3.5 text-indigo-400" />
+                                <span>Search Grounding Citations</span>
+                              </div>
+                              <ul className="space-y-1">
+                                {msg.groundingMetadata.groundingChunks.map((chunk, cidx) => (
+                                  chunk.web ? (
+                                    <li key={cidx}>
+                                      <a href={chunk.web.uri} target="_blank" rel="noopener noreferrer" className="text-indigo-300 hover:underline text-xs truncate block">
+                                        [{cidx + 1}] {chunk.web.title || chunk.web.uri}
+                                      </a>
+                                    </li>
+                                  ) : null
+                                ))}
+                              </ul>
                             </div>
                           )}
 
-                          {/* Source list */}
-                          <ul className="space-y-1 pt-1.5 border-t border-white/10 max-h-36 overflow-y-auto">
-                            {msg.groundingMetadata.groundingChunks.map((chunk, cidx) => {
-                              if (!chunk.web) return null;
-                              return (
-                                <li key={cidx} className="flex items-center justify-between gap-2">
-                                  <a 
-                                    href={chunk.web.uri} 
-                                    target="_blank" 
-                                    rel="noopener noreferrer"
-                                    className="text-indigo-300 hover:text-indigo-200 hover:underline inline-flex items-center gap-1 font-medium truncate max-w-[85%]"
-                                  >
-                                    <span className="inline-flex items-center justify-center bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 rounded text-[10px] w-4 h-4 shrink-0 font-bold">
-                                      {cidx + 1}
-                                    </span>
-                                    <span className="truncate">{chunk.web.title || chunk.web.uri}</span>
-                                  </a>
-                                  <span className="text-[9px] text-slate-400 truncate max-w-[120px] font-mono">
-                                    {new URL(chunk.web.uri).hostname}
-                                  </span>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </div>
-                      )}
+                          {/* Retrieved Memories */}
+                          {!isUser && msg.retrievedMemories && msg.retrievedMemories.length > 0 && (
+                            <div className="mt-2.5 w-full bg-violet-500/5 border border-violet-500/15 rounded-xl p-3 text-xs space-y-2">
+                              <div className="flex items-center gap-1.5 font-semibold text-violet-300 text-[11px] uppercase tracking-wider">
+                                <Brain className="w-3.5 h-3.5" />
+                                <span>Recalled Semantic Memories</span>
+                              </div>
+                              <ul className="space-y-1.5">
+                                {msg.retrievedMemories.map((mem) => (
+                                  <li key={mem.id} className="text-slate-300 bg-white/5 p-2 rounded-lg flex flex-col gap-1">
+                                    <p className="leading-relaxed">"{mem.text}"</p>
+                                    <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                                      <span className="capitalize">Source: {mem.source}</span>
+                                      <span className="bg-violet-500/20 text-violet-300 border border-violet-500/30 px-1.5 py-0.5 rounded-full">
+                                        {(mem.similarity * 100).toFixed(0)}% match
+                                      </span>
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
 
-                      {/* Recalled Semantic Memories from Vector DB */}
-                      {!isUser && msg.retrievedMemories && msg.retrievedMemories.length > 0 && (
-                        <div className="mt-2.5 w-full bg-indigo-500/5 border border-indigo-500/15 rounded-xl p-3 text-xs space-y-2 backdrop-blur-md shadow-lg shadow-black/5">
-                          <div className="flex items-center gap-1.5 font-semibold text-indigo-300 text-[11px] uppercase tracking-wider">
-                            <Brain className="w-3.5 h-3.5 text-indigo-400" />
-                            <span>Recalled Semantic Context</span>
+                          {/* Bubble actions */}
+                          <div className="flex items-center gap-3 mt-2 text-[11px] text-slate-400 px-1">
+                            <span>{msg.timestamp}</span>
+                            {!isUser && (
+                              <>
+                                <span className="text-slate-600">|</span>
+                                <button onClick={() => handleCopyToClipboard(msg.content, msg.id)} className="hover:text-slate-200 flex items-center gap-1 transition">
+                                  {copiedId === msg.id ? <><Check className="w-3 h-3 text-emerald-400" /><span className="text-emerald-400">Copied</span></> : <><Copy className="w-3 h-3" /><span>Copy</span></>}
+                                </button>
+                                <span className="text-slate-600">|</span>
+                                <button onClick={() => handleToggleSpeak(msg.content, msg.id)} className={`flex items-center gap-1 transition ${speakingId === msg.id ? "text-indigo-400" : "hover:text-slate-200"}`}>
+                                  {speakingId === msg.id ? <><VolumeX className="w-3.5 h-3.5 animate-pulse" /><span>Stop</span></> : <><Volume2 className="w-3.5 h-3.5" /><span>Speak</span></>}
+                                </button>
+                              </>
+                            )}
                           </div>
-                          <ul className="space-y-1.5 max-h-40 overflow-y-auto">
-                            {msg.retrievedMemories.map((mem) => (
-                              <li key={mem.id} className="text-slate-300 bg-white/5 border border-white/5 p-2 rounded-lg flex flex-col gap-1">
-                                <p className="leading-relaxed font-sans">"{mem.text}"</p>
-                                <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mt-0.5">
-                                  <span className="capitalize">Source: {mem.source}</span>
-                                  <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.5 rounded-full font-semibold">
-                                    {(mem.similarity * 100).toFixed(0)}% Similarity
-                                  </span>
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
                         </div>
-                      )}
-
-                      {/* Bubble Action Controls */}
-                      <div className="flex items-center gap-3.5 mt-2 text-[11px] text-slate-400 px-1">
-                        <span>{msg.timestamp}</span>
-                        {!isUser && (
-                          <>
-                            <span className="text-slate-600">|</span>
-                            {/* Copy button */}
-                            <button
-                              onClick={() => handleCopyToClipboard(msg.content, msg.id)}
-                              className="hover:text-slate-200 flex items-center gap-1 cursor-pointer transition"
-                              title="Copy response to clipboard"
-                            >
-                              {copiedId === msg.id ? (
-                                <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                  <span className="text-emerald-500 font-medium">Copied</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  <span>Copy</span>
-                                </>
-                              )}
-                            </button>
-
-                            <span className="text-slate-600">|</span>
-                            {/* Read Aloud button */}
-                            <button
-                              onClick={() => handleToggleSpeak(msg.content, msg.id)}
-                              className={`flex items-center gap-1 cursor-pointer transition ${
-                                speakingId === msg.id ? "text-indigo-400 font-medium" : "hover:text-slate-200"
-                              }`}
-                              title={speakingId === msg.id ? "Stop reading" : "Read aloud response"}
-                            >
-                              {speakingId === msg.id ? (
-                                <>
-                                  <VolumeX className="w-3.5 h-3.5 text-indigo-400 animate-pulse" />
-                                  <span>Stop</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Volume2 className="w-3.5 h-3.5" />
-                                  <span>Speak</span>
-                                </>
-                              )}
-                            </button>
-                          </>
+                        {isUser && (
+                          <div className="w-8 h-8 rounded-full overflow-hidden shrink-0 border border-indigo-500 shadow-lg">
+                            {user.picture
+                              ? <img src={user.picture} alt={user.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                              : <div className="w-full h-full bg-indigo-600 flex items-center justify-center text-xs font-bold text-white">{user.name?.charAt(0)}</div>
+                            }
+                          </div>
                         )}
-                      </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Typing indicator */}
+              {isLoading && (
+                <div className="max-w-3xl mx-auto flex gap-3.5">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center shrink-0 border border-indigo-500/20">
+                    <span className="text-xs">{currentPersonality.emoji}</span>
+                  </div>
+                  <div className="bg-white/5 border border-white/10 p-4 rounded-2xl rounded-tl-none flex items-center gap-2 backdrop-blur-xl">
+                    <span className="text-xs text-slate-400">Gemini is thinking...</span>
+                    <div className="flex gap-1">
+                      {[0, 150, 300].map((delay) => (
+                        <span key={delay} className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: `${delay}ms` }} />
+                      ))}
                     </div>
-
-                    {/* User Avatar */}
-                    {isUser && (
-                      <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 border border-indigo-500 shadow-lg shadow-indigo-600/20">
-                        <span className="text-xs font-semibold">ME</span>
-                      </div>
-                    )}
-                  </motion.div>
-                );
-              })}
+                  </div>
+                </div>
+              )}
+              <div ref={messagesEndRef} />
             </div>
-          )}
 
-          {/* Typing Indicator */}
-          {isLoading && (
-            <div className="max-w-3xl mx-auto flex gap-3.5 justify-start">
-              <div className="w-8 h-8 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center shrink-0 border border-indigo-500/20">
-                <span className="text-xs font-bold">{currentPersonality.emoji}</span>
-              </div>
-              <div className="flex flex-col items-start space-y-1 max-w-[85%]">
-                <div className="bg-white/5 border border-white/10 p-4 rounded-2xl rounded-tl-none flex items-center gap-2 backdrop-blur-xl">
-                  <span className="text-xs text-slate-400">Gemini is searching & formulating...</span>
-                  <div className="flex gap-1">
-                    <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: "0ms" }}></span>
-                    <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: "150ms" }}></span>
-                    <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: "300ms" }}></span>
+            {/* Scroll to bottom */}
+            <AnimatePresence>
+              {showScrollDown && (
+                <motion.button
+                  initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }}
+                  onClick={scrollToBottom}
+                  className="absolute bottom-24 right-4 bg-white/10 backdrop-blur-lg hover:bg-white/25 text-white border border-white/10 p-2.5 rounded-full shadow-lg z-10"
+                >
+                  <ArrowDown className="w-4 h-4" />
+                </motion.button>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Memory Vault Panel */}
+          <AnimatePresence>
+            {showMemoryVault && (
+              <motion.aside
+                initial={{ opacity: 0, x: 300 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 300 }}
+                transition={{ type: "spring", damping: 25, stiffness: 200 }}
+                className="w-full sm:w-[380px] bg-slate-950/95 backdrop-blur-3xl border-l border-white/10 flex flex-col z-30 shrink-0 overflow-hidden"
+              >
+                <div className="p-4 border-b border-white/10 flex items-center justify-between shrink-0">
+                  <div className="flex items-center gap-2">
+                    <Brain className="w-5 h-5 text-violet-400" />
+                    <div>
+                      <h3 className="font-semibold text-sm text-white">Memory Vault</h3>
+                      <p className="text-[11px] text-slate-400">Your global semantic memories</p>
+                    </div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <button onClick={fetchMemories} className="p-1.5 text-slate-400 hover:text-white hover:bg-white/5 rounded-lg transition"><RefreshCw className="w-4 h-4" /></button>
+                    <button onClick={() => setShowMemoryVault(false)} className="p-1.5 text-slate-400 hover:text-white hover:bg-white/5 rounded-lg transition"><X className="w-4 h-4" /></button>
                   </div>
                 </div>
-              </div>
-            </div>
-          )}
 
-          <div ref={messagesEndRef} />
-        </div>
-
-        {/* Floating Scroll to Bottom button */}
-        <AnimatePresence>
-          {showScrollDown && (
-            <motion.button
-              initial={{ opacity: 0, scale: 0.8 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.8 }}
-              onClick={scrollToBottom}
-              className="absolute bottom-4 right-4 bg-white/10 backdrop-blur-lg hover:bg-white/25 text-white border border-white/10 p-2.5 rounded-full shadow-lg hover:shadow-xl transition cursor-pointer z-10 flex items-center justify-center"
-              title="Scroll to bottom"
-            >
-              <ArrowDown className="w-4 h-4" />
-            </motion.button>
-          )}
-        </AnimatePresence>
-        </div>
-
-        {/* Right Side: Memory Vault Panel */}
-        <AnimatePresence>
-          {showMemoryVault && (
-            <motion.aside
-              initial={{ opacity: 0, x: 300 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 300 }}
-              transition={{ type: "spring", damping: 25, stiffness: 200 }}
-              className="absolute inset-y-0 right-0 w-full sm:w-[420px] md:relative md:w-[400px] bg-slate-950/95 md:bg-slate-950/40 backdrop-blur-3xl border-l border-white/10 flex flex-col z-30 shadow-2xl overflow-hidden"
-            >
-              {/* Sidebar Header */}
-              <div className="p-4 border-b border-white/10 flex items-center justify-between bg-indigo-950/10 shrink-0">
-                <div className="flex items-center gap-2">
-                  <Brain className="w-5 h-5 text-indigo-400" />
-                  <div>
-                    <h3 className="font-semibold text-sm text-white">Semantic Memory Vault</h3>
-                    <p className="text-[11px] text-slate-400">Vector database persistence</p>
+                <div className="flex-1 overflow-y-auto p-4 space-y-5" style={{ scrollbarWidth: "thin" }}>
+                  {/* Memory toggle status */}
+                  <div className={`rounded-xl p-3 text-xs border ${globalMemory ? "bg-violet-500/10 border-violet-500/25 text-violet-300" : "bg-white/5 border-white/10 text-slate-400"}`}>
+                    <div className="flex items-center gap-2 font-semibold mb-1">
+                      <Zap className="w-3.5 h-3.5" />
+                      Memory is currently <span className={globalMemory ? "text-violet-200" : "text-slate-300"}>{globalMemory ? "ACTIVE" : "OFF"}</span>
+                    </div>
+                    <p>{globalMemory ? "Memories from all your chats are recalled when relevant." : "Toggle Memory ON in the header to enable cross-chat recall."}</p>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={fetchMemories}
-                    title="Reload memories"
-                    className="p-1.5 text-slate-400 hover:text-white hover:bg-white/5 rounded-lg transition cursor-pointer"
-                  >
-                    <RefreshCw className="w-4 h-4 animate-hover" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowMemoryVault(false)}
-                    className="p-1.5 text-slate-400 hover:text-white hover:bg-white/5 rounded-lg transition cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
 
-              {/* Sidebar Inner Scrollable Container */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-5" style={{ scrollbarWidth: "thin" }}>
-                
-                {/* Manual Add Memory Form */}
-                <form onSubmit={handleAddManualMemory} className="space-y-2">
-                  <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                    Inject Custom Fact (Memory)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={manualMemoryText}
-                      onChange={(e) => setManualMemoryText(e.target.value)}
-                      placeholder="e.g. My sibling's birthday is October 14th"
-                      className="flex-1 bg-white/5 border border-white/10 hover:border-white/20 focus:border-indigo-500 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none transition placeholder-slate-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isAddingMemory || manualMemoryText.trim().length < 5}
-                      className="bg-indigo-600 hover:bg-indigo-500 text-white p-1.5 rounded-lg transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center shrink-0 shadow-lg shadow-indigo-600/20 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <p className="text-[10px] text-slate-500">
-                    Min 5 characters. This fact will be embedded and semantically recalled automatically when relevant.
-                  </p>
-                </form>
-
-                <hr className="border-white/10" />
-
-                {/* Semantic Match Search */}
-                <form onSubmit={handleSearchMemories} className="space-y-2">
-                  <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                    Test Semantic Vector Search
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={memorySearchQuery}
-                      onChange={(e) => {
-                        setMemorySearchQuery(e.target.value);
-                        if (!e.target.value.trim()) setMemorySearchResults(null);
-                      }}
-                      placeholder="Type a query to search matching indices..."
-                      className="w-full bg-white/5 border border-white/10 hover:border-white/20 focus:border-indigo-500 rounded-lg pl-3 pr-8 py-1.5 text-xs text-white focus:outline-none transition placeholder-slate-500"
-                    />
-                    <button
-                      type="submit"
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
-                    >
-                      <Search className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  {memorySearchResults && (
-                    <div className="flex items-center justify-between text-[10px] pt-1">
-                      <span className="text-indigo-300 font-medium">Found {memorySearchResults.length} matches</span>
-                      <button 
-                        type="button" 
-                        onClick={() => { setMemorySearchQuery(""); setMemorySearchResults(null); }}
-                        className="text-slate-400 hover:text-white hover:underline cursor-pointer"
-                      >
-                        Reset
+                  {/* Add memory */}
+                  <form onSubmit={handleAddManualMemory} className="space-y-2">
+                    <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">Inject Custom Memory</label>
+                    <div className="flex gap-2">
+                      <input
+                        value={manualMemoryText}
+                        onChange={(e) => setManualMemoryText(e.target.value)}
+                        placeholder="e.g. I prefer Python over JavaScript"
+                        className="flex-1 bg-white/5 border border-white/10 focus:border-violet-500 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none transition placeholder-slate-500"
+                      />
+                      <button type="submit" disabled={isAddingMemory || manualMemoryText.trim().length < 5} className="bg-violet-600 hover:bg-violet-500 text-white p-1.5 rounded-lg transition disabled:opacity-40 cursor-pointer">
+                        <Plus className="w-4 h-4" />
                       </button>
                     </div>
-                  )}
-                </form>
+                  </form>
 
-                {/* Memory Entries List */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                      {memorySearchResults ? "Search Results" : `Saved Memories (${allMemories.length})`}
-                    </label>
-                    {allMemories.length > 0 && !memorySearchResults && (
-                      <button
-                        type="button"
-                        onClick={handleClearAllMemories}
-                        className="text-[10px] text-red-400 hover:text-red-300 hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        Clear All
-                      </button>
-                    )}
-                  </div>
+                  <hr className="border-white/10" />
 
-                  {isMemoriesLoading ? (
-                    <div className="py-8 text-center text-xs text-slate-400 space-y-2">
-                      <RefreshCw className="w-4 h-4 animate-spin mx-auto text-indigo-400" />
-                      <span>Loading vector index files...</span>
+                  {/* Memory list */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Saved Memories ({allMemories.length})</label>
+                      {allMemories.length > 0 && (
+                        <button onClick={async () => { if (!window.confirm("Clear all memories?")) return; await fetch("/api/memories", { method: "DELETE" }); setAllMemories([]); }} className="text-[10px] text-red-400 hover:text-red-300 flex items-center gap-1">
+                          <Trash2 className="w-3 h-3" /> Clear All
+                        </button>
+                      )}
                     </div>
-                  ) : (memorySearchResults || allMemories).length === 0 ? (
-                    <div className="bg-white/5 border border-dashed border-white/10 rounded-xl p-6 text-center text-slate-400 space-y-1">
-                      <Database className="w-8 h-8 mx-auto text-slate-600 mb-1" />
-                      <p className="text-xs font-semibold text-slate-300">
-                        {memorySearchResults ? "No semantic matches found" : "No memories saved yet"}
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        {memorySearchResults 
-                          ? "Try a different search phrasing or keyword" 
-                          : "Start chatting! Key facts are automatically vectorized and retained across turns."}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1" style={{ scrollbarWidth: "thin" }}>
-                      {(memorySearchResults || allMemories).map((mem) => {
-                        const isSearchMatch = 'similarity' in mem;
-                        return (
-                          <div 
-                            key={mem.id} 
-                            className="bg-white/5 border border-white/5 hover:border-white/10 rounded-xl p-3 space-y-2 shadow-sm relative group transition"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteMemory(mem.id)}
-                              title="Delete memory"
-                              className="absolute top-2.5 right-2.5 text-slate-500 hover:text-red-400 p-1 rounded hover:bg-white/5 opacity-0 group-hover:opacity-100 transition cursor-pointer"
-                            >
+
+                    {isMemoriesLoading ? (
+                      <div className="py-8 text-center text-xs text-slate-400">
+                        <RefreshCw className="w-4 h-4 animate-spin mx-auto mb-2 text-violet-400" />
+                        Loading...
+                      </div>
+                    ) : allMemories.length === 0 ? (
+                      <div className="bg-white/5 border border-dashed border-white/10 rounded-xl p-6 text-center text-slate-400 space-y-1">
+                        <Database className="w-8 h-8 mx-auto text-slate-600 mb-1" />
+                        <p className="text-xs font-semibold text-slate-300">No memories yet</p>
+                        <p className="text-[11px]">Chat with Memory ON to start building your semantic index.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-[400px] overflow-y-auto pr-1" style={{ scrollbarWidth: "thin" }}>
+                        {allMemories.map((mem) => (
+                          <div key={mem.id} className="bg-white/5 border border-white/5 hover:border-white/10 rounded-xl p-3 space-y-2 relative group transition">
+                            <button onClick={() => handleDeleteMemory(mem.id)} className="absolute top-2.5 right-2.5 text-slate-500 hover:text-red-400 p-1 rounded opacity-0 group-hover:opacity-100 transition">
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
-                            <p className="text-xs text-slate-200 leading-relaxed pr-6 font-sans">
-                              "{mem.text}"
-                            </p>
+                            <p className="text-xs text-slate-200 leading-relaxed pr-6">"{mem.text}"</p>
                             <div className="flex items-center justify-between text-[9px] text-slate-400 font-mono pt-1 border-t border-white/5">
                               <span className="capitalize">Source: {mem.source}</span>
-                              {isSearchMatch ? (
-                                <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.5 rounded-full font-semibold">
-                                  {((mem as any).similarity * 100).toFixed(0)}% Match
-                                </span>
-                              ) : (
-                                <span>{mem.timestamp.split(",")[0]}</span>
-                              )}
+                              <span>{new Date(mem.created_at).toLocaleDateString()}</span>
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* General Workspace Info Banner */}
-                <div className="bg-indigo-500/5 border border-indigo-500/10 rounded-xl p-3.5 text-[11px] text-slate-400 space-y-1.5">
-                  <div className="flex items-center gap-1.5 font-semibold text-indigo-300">
-                    <Info className="w-3.5 h-3.5" />
-                    <span>How it works:</span>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <p className="leading-relaxed">
-                    Every message is semantically vectorized using <code className="bg-indigo-500/10 text-indigo-200 px-1 py-0.2 rounded font-mono">gemini-embedding-2-preview</code>. When you ask a question, we query the local index for highly matching contextual records (Match &gt; 40%) and append them to the bot's system instructions automatically.
-                  </p>
+
+                  <div className="bg-indigo-500/5 border border-indigo-500/10 rounded-xl p-3.5 text-[11px] text-slate-400 space-y-1.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-indigo-300">
+                      <Info className="w-3.5 h-3.5" />
+                      <span>How it works</span>
+                    </div>
+                    <p>When Memory is ON, each message is embedded using <code className="bg-indigo-500/10 text-indigo-200 px-1 rounded font-mono">gemini-embedding-2-preview</code> and stored in Supabase pgvector. On your next message, we cosine-search your entire memory index and inject the top matches into Gemini's context.</p>
+                  </div>
                 </div>
+              </motion.aside>
+            )}
+          </AnimatePresence>
+        </main>
 
+        {/* Footer / Input */}
+        <footer className="bg-slate-950/40 backdrop-blur-xl border-t border-white/10 p-4 space-y-3 shrink-0">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 flex-wrap">
+            {/* Search toggle */}
+            <div className="flex items-center gap-2.5">
+              <button
+                onClick={() => setEnableSearch((p) => !p)}
+                className={`relative inline-flex h-5 w-9 rounded-full border-2 border-transparent transition-colors ${enableSearch ? "bg-indigo-600" : "bg-white/10"}`}
+              >
+                <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${enableSearch ? "translate-x-4" : "translate-x-0"}`} />
+              </button>
+              <div className="flex items-center gap-1 text-xs text-slate-300">
+                <Search className={`w-3.5 h-3.5 ${enableSearch ? "text-indigo-400 animate-pulse" : "text-slate-500"}`} />
+                <span className={enableSearch ? "text-indigo-300 font-semibold" : "text-slate-400"}>Google Search</span>
               </div>
-            </motion.aside>
-          )}
-        </AnimatePresence>
-
-      </main>
-
-      {/* Footer Controls & Chat Input Area */}
-      <footer className="bg-slate-950/40 backdrop-blur-xl border-t border-white/10 p-4 space-y-3 shadow-2xl">
-        
-        {/* Toggleable tools and file uploads indicator */}
-        <div className="max-w-3xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-          {/* Google Search Grounding toggle */}
-          <div className="flex items-center gap-2.5">
-            <button
-              onClick={() => setEnableSearch(prev => !prev)}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                enableSearch ? "bg-indigo-600" : "bg-white/10 border border-white/10"
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                  enableSearch ? "translate-x-4" : "translate-x-0"
-                }`}
-              />
-            </button>
-            <div className="flex items-center gap-1 text-xs text-slate-300">
-              <Search className={`w-3.5 h-3.5 ${enableSearch ? "text-indigo-400 animate-pulse" : "text-slate-500"}`} />
-              <span className={`font-semibold ${enableSearch ? "text-indigo-300" : "text-slate-400"}`}>
-                Google Search Grounding (Live info)
-              </span>
+            </div>
+            <div className="text-[11px] text-slate-400 italic">
+              {attachedImage
+                ? <span className="text-indigo-300 font-semibold flex items-center gap-1"><Image className="w-3 h-3" /> "{attachedImage.name.substring(0, 20)}" ready</span>
+                : <span>Drag & drop images or paste to attach</span>
+              }
             </div>
           </div>
 
-          {/* Drag and Drop instructions or drag active indicator */}
-          <div className="text-[11px] text-slate-400 italic">
-            {attachedImage ? (
-              <span className="text-indigo-300 font-semibold flex items-center gap-1">
-                <Image className="w-3 h-3" /> Image "{attachedImage.name.substring(0, 15)}..." ready
-              </span>
-            ) : (
-              <span>Supports pasting or drag-and-drop of images</span>
-            )}
-          </div>
-        </div>
-
-        {/* Input Form Wrapper */}
-        <div className="max-w-3xl mx-auto relative">
-          
-          {/* Image Upload Preview bar above input */}
-          <AnimatePresence>
-            {attachedImage && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="bg-white/5 border border-white/10 border-b-0 rounded-t-xl p-2.5 flex items-center justify-between gap-3 backdrop-blur-md"
-              >
-                <div className="flex items-center gap-2">
-                  <div className="relative w-12 h-12 rounded-lg overflow-hidden border border-white/10">
-                    <img 
-                      src={attachedImage.base64} 
-                      alt="Attachment Preview" 
-                      className="w-full h-full object-cover" 
-                      referrerPolicy="no-referrer"
-                    />
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-200 truncate max-w-[180px] sm:max-w-xs">
-                      {attachedImage.name}
-                    </p>
-                    <p className="text-[10px] text-indigo-300 uppercase tracking-widest font-mono">
-                      Ready to process
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={removeAttachedImage}
-                  className="bg-white/10 hover:bg-white/20 text-slate-300 p-1.5 rounded-full transition cursor-pointer"
-                  title="Remove image"
+          {/* Input box */}
+          <div className="max-w-3xl mx-auto relative">
+            <AnimatePresence>
+              {attachedImage && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
+                  className="bg-white/5 border border-white/10 border-b-0 rounded-t-xl p-2.5 flex items-center justify-between gap-3"
                 >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
+                  <div className="flex items-center gap-2">
+                    <div className="relative w-10 h-10 rounded-lg overflow-hidden border border-white/10">
+                      <img src={attachedImage.base64} alt="Preview" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-slate-200 truncate max-w-[180px]">{attachedImage.name}</p>
+                      <p className="text-[10px] text-indigo-300 uppercase font-mono">Ready</p>
+                    </div>
+                  </div>
+                  <button onClick={() => { setAttachedImage(null); if (fileInputRef.current) fileInputRef.current.value = ""; }} className="bg-white/10 hover:bg-white/20 text-slate-300 p-1.5 rounded-full transition">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-          {/* Chat text box & triggers */}
-          <div className={`flex items-end gap-2 bg-white/5 border border-white/10 rounded-xl p-1.5 transition-all focus-within:ring-2 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/50 focus-within:bg-white/10 ${
-            attachedImage ? "rounded-t-none" : ""
-          }`}>
-            {/* Hidden Input File tag */}
-            <input 
-              type="file" 
-              ref={fileInputRef}
-              onChange={handleFileChange}
-              accept="image/*"
-              className="hidden"
-            />
-
-            {/* Click to upload button */}
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="p-2.5 text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg shrink-0 transition cursor-pointer shadow-xs"
-              title="Attach image (multimodal conversation)"
-            >
-              <Image className="w-4 h-4" />
-            </button>
-
-            {/* Textarea Input */}
-            <textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSendMessage();
+            <div className={`flex items-end gap-2 bg-white/5 border border-white/10 rounded-xl p-1.5 focus-within:ring-2 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/50 focus-within:bg-white/10 transition-all ${attachedImage ? "rounded-t-none" : ""}`}>
+              <input type="file" ref={fileInputRef} onChange={handleFileChange} accept="image/*" className="hidden" />
+              <button onClick={() => fileInputRef.current?.click()} className="p-2.5 text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg shrink-0 transition" title="Attach image">
+                <Image className="w-4 h-4" />
+              </button>
+              <textarea
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSendMessage(); } }}
+                placeholder={
+                  !activeChatId
+                    ? "Start a new chat first..."
+                    : attachedImage
+                    ? "Describe the image or ask questions..."
+                    : `Message ${currentPersonality.name}...`
                 }
-              }}
-              placeholder={
-                attachedImage 
-                  ? "Describe the image or ask questions..." 
-                  : `Message Gemini chatbot as ${currentPersonality.name}...`
-              }
-              rows={1}
-              className="flex-1 max-h-36 min-h-[38px] bg-transparent text-white placeholder-slate-400 text-sm py-2 px-1 focus:outline-none resize-none leading-relaxed"
-              style={{ height: "auto" }}
-            />
-
-            {/* Send Button */}
-            <button
-              onClick={() => handleSendMessage()}
-              disabled={(!input.trim() && !attachedImage) || isLoading}
-              className={`p-2.5 rounded-lg text-white font-medium shrink-0 transition-all flex items-center justify-center cursor-pointer shadow-sm ${
-                (input.trim() || attachedImage) && !isLoading
-                  ? "bg-indigo-600 hover:bg-indigo-500 shadow-lg shadow-indigo-500/25 active:scale-95"
-                  : "bg-white/5 border border-white/5 text-slate-500 cursor-not-allowed opacity-50"
-              }`}
-              title="Send Message"
-            >
-              <Send className="w-4 h-4" />
-            </button>
+                disabled={!activeChatId}
+                rows={1}
+                className="flex-1 max-h-36 min-h-[38px] bg-transparent text-white placeholder-slate-400 text-sm py-2 px-1 focus:outline-none resize-none leading-relaxed disabled:opacity-50"
+              />
+              <button
+                onClick={() => handleSendMessage()}
+                disabled={(!input.trim() && !attachedImage) || isLoading || !activeChatId}
+                className={`p-2.5 rounded-lg text-white font-medium shrink-0 transition-all flex items-center justify-center shadow-sm ${
+                  (input.trim() || attachedImage) && !isLoading && activeChatId
+                    ? "bg-indigo-600 hover:bg-indigo-500 shadow-lg shadow-indigo-500/25 active:scale-95"
+                    : "bg-white/5 border border-white/5 text-slate-500 cursor-not-allowed opacity-50"
+                }`}
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      </div>
     </div>
   );
 }
