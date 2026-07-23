@@ -13,6 +13,125 @@ export interface Chat {
   created_at: string;
 }
 
+// ── Model Selector ────────────────────────────────────────────────────────────
+
+export type Provider = "google" | "anthropic" | "openai";
+export type Speed = "fast" | "medium" | "slow";
+
+export interface ModelConfig {
+  id: string;
+  label: string;
+  provider: Provider;
+  speed: Speed;
+  free: boolean;                 // free-tier model (no paid subscription needed)
+  description: string;
+  supportsImages: boolean;
+  supportsSearch: boolean;       // only Google supports grounding/search
+}
+
+export const AVAILABLE_MODELS: ModelConfig[] = [
+  // ── Google Gemini (all free) ─────────────────────────────────────────────
+  {
+    id: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash",
+    provider: "google",
+    speed: "fast",
+    free: true,
+    description: "Stable, ultra-fast 2.5 Flash model",
+    supportsImages: true,
+    supportsSearch: true,
+  },
+  {
+    id: "gemini-2.0-flash",
+    label: "Gemini 2.0 Flash",
+    provider: "google",
+    speed: "fast",
+    free: true,
+    description: "Highly capable multimodal model",
+    supportsImages: true,
+    supportsSearch: true,
+  },
+  {
+    id: "gemini-2.0-flash-lite",
+    label: "Gemini 2.0 Flash Lite",
+    provider: "google",
+    speed: "fast",
+    free: true,
+    description: "Extremely fast, high rate limits",
+    supportsImages: true,
+    supportsSearch: true,
+  },
+  {
+    id: "gemini-2.5-pro",
+    label: "Gemini 2.5 Pro",
+    provider: "google",
+    speed: "medium",
+    free: true,
+    description: "Most powerful free-tier model",
+    supportsImages: true,
+    supportsSearch: true,
+  },
+  // ── Anthropic Claude (requires ANTHROPIC_API_KEY) ────────────────────────
+  {
+    id: "claude-3-5-haiku-20241022",
+    label: "Claude 3.5 Haiku",
+    provider: "anthropic",
+    speed: "fast",
+    free: false,
+    description: "Fast & affordable Claude",
+    supportsImages: true,
+    supportsSearch: false,
+  },
+  {
+    id: "claude-3-5-sonnet-20241022",
+    label: "Claude 3.5 Sonnet",
+    provider: "anthropic",
+    speed: "medium",
+    free: false,
+    description: "Best balance — Claude's flagship",
+    supportsImages: true,
+    supportsSearch: false,
+  },
+  {
+    id: "claude-opus-4-5",
+    label: "Claude Opus 4.5",
+    provider: "anthropic",
+    speed: "slow",
+    free: false,
+    description: "Most powerful Claude",
+    supportsImages: true,
+    supportsSearch: false,
+  },
+  // ── OpenAI GPT (requires OPENAI_API_KEY) ─────────────────────────────────
+  {
+    id: "gpt-4o-mini",
+    label: "GPT-4o Mini",
+    provider: "openai",
+    speed: "fast",
+    free: false,
+    description: "Fast & affordable GPT",
+    supportsImages: true,
+    supportsSearch: false,
+  },
+  {
+    id: "gpt-4o",
+    label: "GPT-4o",
+    provider: "openai",
+    speed: "medium",
+    free: false,
+    description: "OpenAI's flagship model",
+    supportsImages: true,
+    supportsSearch: false,
+  },
+];
+
+export const PROVIDER_LABELS: Record<Provider, { name: string; color: string; bg: string }> = {
+  google:    { name: "Google",    color: "text-blue-300",   bg: "bg-blue-500/15 border-blue-500/25" },
+  anthropic: { name: "Anthropic", color: "text-orange-300", bg: "bg-orange-500/15 border-orange-500/25" },
+  openai:    { name: "OpenAI",    color: "text-emerald-300", bg: "bg-emerald-500/15 border-emerald-500/25" },
+};
+
+
 // ── Messages ──────────────────────────────────────────────────────────────────
 
 export interface Message {
@@ -25,6 +144,7 @@ export interface Message {
     mimeType: string;
   };
   groundingMetadata?: GroundingMetadata | null;
+  modelUsed?: string;
   retrievedMemories?: {
     id: string;
     text: string;

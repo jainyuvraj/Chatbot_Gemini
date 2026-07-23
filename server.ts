@@ -1,7 +1,6 @@
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import passport from "passport";
 
@@ -22,13 +21,12 @@ import {
   clearAllMemories,
 } from "./server/memories.js";
 import { buildChatContext } from "./server/context.js";
+import { generateResponse, getGoogleAI, getProviderStatus } from "./server/providers.js";
 
 dotenv.config();
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-});
+// Keep a reference to the Google AI client for embeddings (always Gemini)
+function getAI() { return getGoogleAI(); }
 
 async function startServer() {
   const app = express();
@@ -58,6 +56,12 @@ async function startServer() {
     });
   });
 
+  // ── Provider status (which API keys are configured) ────────────────────────
+  // The frontend uses this to enable/disable models in the dropdown
+  app.get("/api/provider-status", (req, res) => {
+    res.json(getProviderStatus());
+  });
+
   // ── Protected Routes (require login) ──────────────────────────────────────
 
   // Chat CRUD (sidebar list, new chat, delete chat, load messages)
@@ -75,7 +79,8 @@ async function startServer() {
         systemInstruction,
         enableSearch,
         attachedImage,
-        globalMemory, // boolean toggle from frontend
+        globalMemory,
+        selectedModel = "gemini-2.0-flash", // model chosen in the UI dropdown
       } = req.body;
 
       if (!message && !attachedImage) {
@@ -83,9 +88,6 @@ async function startServer() {
       }
       if (!chatId) {
         return res.status(400).json({ error: "chatId is required" });
-      }
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(500).json({ error: "GEMINI_API_KEY is not configured." });
       }
 
       // ── Load only the LAST 6 messages for recent context ─────────────────
@@ -121,7 +123,8 @@ async function startServer() {
 
       if (trimmedMessage.length >= 4) {
         try {
-          userEmbedding = await getEmbedding(trimmedMessage, ai);
+          // Embeddings always use Gemini regardless of selected chat model
+          userEmbedding = await getEmbedding(trimmedMessage, getAI());
         } catch (embErr) {
           console.error("Embedding failed:", embErr);
         }
@@ -147,31 +150,6 @@ async function startServer() {
         }
       }
 
-      // ── Format context messages for Gemini API ───────────────────────────
-      const formattedHistory = contextMessages.map((msg: any) => ({
-        role: msg.role === "assistant" ? "model" : "user",
-        parts: [{ text: msg.content }],
-      }));
-
-      console.log(
-        `📚 Context: ${contextMessages.length} messages sent to Gemini` +
-        ` (${recentMessages.length} recent + ${contextMessages.length - recentMessages.length} similar old` +
-        ` out of ${totalCount ?? 0} total)`
-      );
-
-      // ── Build current message parts ──────────────────────────────────────
-      const currentParts: any[] = [];
-      if (attachedImage?.base64 && attachedImage?.mimeType) {
-        const base64Data = attachedImage.base64.replace(/^data:image\/[a-z]+;base64,/, "");
-        currentParts.push({ inlineData: { mimeType: attachedImage.mimeType, data: base64Data } });
-      }
-      currentParts.push({ text: message || "Analyze this image." });
-
-      const contents = [
-        ...formattedHistory,
-        { role: "user", parts: currentParts },
-      ];
-
       // ── Build system instruction (inject memories if toggle ON) ──────────
       let finalSystemInstruction =
         systemInstruction || "You are a helpful, conversational, and friendly AI assistant.";
@@ -186,17 +164,15 @@ async function startServer() {
         finalSystemInstruction += `\n\n=== RETRIEVED SEMANTIC MEMORIES FROM PREVIOUS CHATS ===\n${memoryList}\n=======================================================\nIntegrate these memories seamlessly if they are relevant. Do not reference raw IDs or system labels.`;
       }
 
-      // ── Call Gemini ───────────────────────────────────────────────────────
-      const tools = enableSearch ? [{ googleSearch: {} }] : [];
-      console.log(contents, "contents");
-      const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
-        contents,
-        config: { systemInstruction: finalSystemInstruction, tools },
+      // ── Call selected AI provider (with automatic fallback) ─────────────────
+      const { text, modelUsed, groundingMetadata } = await generateResponse({
+        model: selectedModel,
+        messages: contextMessages.map((m: any) => ({ role: m.role, content: m.content })),
+        userMessage: trimmedMessage || "Analyze this image.",
+        systemInstruction: finalSystemInstruction,
+        enableSearch,
+        attachedImage: attachedImage?.base64 ? attachedImage : null,
       });
-
-      const text = response?.text || "I'm sorry, I couldn't generate a response.";
-      const groundingMetadata = response.candidates?.[0]?.groundingMetadata || null;
 
       // ── Save user + assistant messages to Supabase (with embeddings) ─────
       // Embeddings are saved so future messages can vector-search this history.
@@ -216,6 +192,7 @@ async function startServer() {
           role: "assistant",
           content: text,
           embedding: null,             // saved async below
+          model_used: modelUsed,
         },
       ]);
 
@@ -233,10 +210,10 @@ async function startServer() {
       if (text) {
         (async () => {
           try {
-            // Embed assistant reply and update the row we just inserted
             const cleanText = text.replace(/[*#`_\-]/g, "").trim();
             if (cleanText.length >= 10) {
-              const assistantEmbedding = await getEmbedding(cleanText, ai);
+              // Embeddings always use Gemini
+              const assistantEmbedding = await getEmbedding(cleanText, getAI());
               if (assistantEmbedding) {
                 const embStr = `[${assistantEmbedding.join(",")}]`;
                 // Update the most recently inserted assistant message for this chat
@@ -251,14 +228,14 @@ async function startServer() {
 
                 // Also save to global memories if toggle is ON
                 if (globalMemory) {
-                  await addMemory(userId, cleanText, "assistant", ai, assistantEmbedding);
+                  await addMemory(userId, cleanText, "assistant", getAI(), assistantEmbedding);
                 }
               }
             }
 
             // Save user message to global memories if toggle is ON
             if (globalMemory && trimmedMessage.length >= 5 && userEmbedding) {
-              await addMemory(userId, trimmedMessage, "user", ai, userEmbedding);
+              await addMemory(userId, trimmedMessage, "user", getAI(), userEmbedding);
             }
           } catch (bgErr) {
             console.error("Background embedding/memory save failed:", bgErr);
@@ -269,6 +246,7 @@ async function startServer() {
       res.json({
         text,
         groundingMetadata,
+        modelUsed,
         retrievedMemories: retrievedMemories.map((m) => ({
           id: m.id,
           text: m.text,
@@ -303,7 +281,7 @@ async function startServer() {
     if (!text || text.trim().length < 5) {
       return res.status(400).json({ error: "Memory must be at least 5 characters." });
     }
-    const ok = await addMemory(user.id, text, "manual", ai);
+    const ok = await addMemory(user.id, text, "manual", getAI());
     if (!ok) return res.status(500).json({ error: "Failed to save memory." });
     res.json({ success: true });
   });

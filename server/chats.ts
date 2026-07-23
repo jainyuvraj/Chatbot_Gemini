@@ -90,7 +90,7 @@ chatsRouter.get("/:chatId/messages", async (req: Request, res: Response) => {
 
   const { data, error } = await supabaseAdmin
     .from("messages")
-    .select("id, role, content, created_at")
+    .select("id, role, content, created_at, model_used")
     .eq("chat_id", chatId)
     .order("created_at", { ascending: true });
 
